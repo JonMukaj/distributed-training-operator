@@ -5,6 +5,9 @@ or Hyperstack. It provisions ephemeral node pools, submits PyTorch (Kubeflow) or
 workloads, monitors their execution, and tears down the infrastructure once training
 completes.
 
+Experiment-day runbook: [EXPERIMENTS.md](EXPERIMENTS.md). Project state, results and thesis plan:
+[docs/PROJECT.md](docs/PROJECT.md). Dashboard panels and figures: [docs/METRICS.md](docs/METRICS.md).
+
 ## Table of Contents
 
 - [Description](#description)
@@ -13,10 +16,13 @@ completes.
 - [History Tracking](#history-tracking)
 - [Topology Solver](#topology-solver)
 - [Getting Started](#getting-started)
-- [Project Distribution](#project-distribution)
 - [Development and Deployment on GKE](#development-and-deployment-on-gke)
 - [Development and Deployment on Hyperstack](#development-and-deployment-on-hyperstack)
   - [Bootstrap and experiment workflow](#bootstrap-and-experiment-workflow)
+  - [Step 7 — Run the GPU fine-tuning sample](#step-7--run-the-gpu-fine-tuning-sample)
+  - [Remediation — a node group the operator no longer tracks](#remediation--a-node-group-the-operator-no-longer-tracks)
+  - [Remediation — node group creation stuck](#remediation--node-group-creation-stuck)
+  - [Teardown (Hyperstack)](#teardown-hyperstack)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -276,40 +282,15 @@ kubectl apply -k config/overlays/gke
 
 The operator also supports [Hyperstack](https://www.hyperstack.cloud/) (NexGen Cloud)
 managed Kubernetes clusters. Instead of GKE node pools it manages Hyperstack
-**node groups** via the core REST API.
-
-**1. Create an API key** in the [Hyperstack console](https://console.hyperstack.cloud/api-keys)
-and store it as a Kubernetes Secret (the operator reads it from `HYPERSTACK_API_KEY`,
-never from a command-line flag):
-
-```sh
-export HYPERSTACK_API_KEY=YOUR_HYPERSTACK_API_KEY
-make hs-secret        # creates distributed-training-system + the hyperstack-api Secret
-```
-
-**2. Set your numeric cluster ID** in `config/overlays/hyperstack/manager_args_patch.yaml`:
-
-```sh
-make hs-configure HYPERSTACK_CLUSTER_ID=<id>
-```
-
-**3. Deploy using the Hyperstack overlay:**
-
-```sh
-kubectl kustomize config/overlays/hyperstack   # preview
-kubectl apply -k config/overlays/hyperstack
-```
-
-This deploys the controller image pinned in `config/manager/kustomization.yaml`. To build
-and deploy your own image in one go use `make hs-build-deploy IMG=<image:tag>` — see
-[Step 5 — Build and deploy the operator](#step-5--build-and-deploy-the-operator)
-in the Hyperstack development section.
+**node groups** via the core REST API. The API key is read from `HYPERSTACK_API_KEY` in a
+Secret, never from a flag. Setup is in
+[Development and Deployment on Hyperstack](#development-and-deployment-on-hyperstack)
+(Step 4 configures the overlay, Step 5 deploys).
 
 Notes and differences from GKE:
 
-- **Machine types are Hyperstack flavor names** (e.g. `n1-cpu-small`); a flavor bundles
+- **Machine types are Hyperstack flavor names** (e.g. `n3-A100x1-spot`); a flavor bundles
   its GPU, so `spec.hardware.gpuType`/`gpuCount` are ignored on Hyperstack.
-- Node-group names are limited to **20 characters**.
 - Readiness is observed by polling node status (`ACTIVE`) through the Hyperstack API.
   The controller additionally counts Ready Kubernetes nodes using the
   `--hyperstack-nodepool-label` label (default `hyperstack.cloud/node-group-name`, verified
@@ -381,51 +362,6 @@ make uninstall
 ```sh
 make undeploy
 ```
-
----
-
-## Project Distribution
-
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/operator:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an `install.yaml`
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-1. Using the installer
-
-Users can just run `kubectl apply -f <YAML-BUNDLE-URL>` to install the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/operator/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
-
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-1. See that a chart was generated under `dist/chart`, and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to `dist/chart/values.yaml` or `dist/chart/manager/manager.yaml`
-is manually re-applied afterwards.
 
 ---
 
@@ -559,7 +495,7 @@ gcloud container node-pools list \
 
 ---
 
-### Teardown
+### Teardown (GKE)
 
 To delete the controller, CRDs, and all CRs:
 
@@ -752,10 +688,6 @@ kubectl rollout status -n kube-system ds/csi-nfs-node --timeout=180s
 kubectl apply -f config/samples/pvc-nfs-csi.yaml       # NOT pvc.yaml on Hyperstack
 ```
 
-> Switching an existing cluster from `pvc.yaml`: delete any running `DistributedTraining`
-> first (its pod holds the claim), then `kubectl delete -f config/samples/pvc.yaml` and
-> apply `pvc-nfs-csi.yaml`. Data on the NFS server is untouched; only the PV object changes.
-
 **Kubeflow Training Operator** (required for `PyTorchJob` support):
 
 ```sh
@@ -805,7 +737,8 @@ make hs-init
 ```
 
 `hs-configure` edits `config/overlays/hyperstack/manager_args_patch.yaml` in place
-(`--hyperstack-cluster-id`, `--default-gpu-machine-type`); `hs-init` creates
+(`--hyperstack-cluster-id`, `--default-gpu-machine-type`). The default flavor applies only to CRs
+without `hardware.machineType`; every thesis CR sets its own (`n3-A100x1-spot`). `hs-init` creates
 `distributed-training-system` and the `hyperstack-api` Secret in it.
 
 The node label the operator uses to find a node group's nodes is the platform label
@@ -889,20 +822,26 @@ make monitoring-grafana
 
 ### Step 7 — Run the GPU fine-tuning sample
 
-> Day-to-day runbook for the experiment campaign (pre-flight checks, run matrix, per-run
-> verification, where every thesis number lives, failure playbook): [`EXPERIMENTS.md`](EXPERIMENTS.md).
-> Panel-by-panel reference for the Grafana dashboard (definition, computation, what to
-> expect from the large-model runs): [`METRICS.md`](METRICS.md).
+> Day-to-day runbook for the experiment campaign (pre-flight checks, run matrix and order,
+> per-run verification, failure playbook): [`EXPERIMENTS.md`](EXPERIMENTS.md).
 
-`config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml` is the GPU
-counterpart of the CPU sample. It holds the smol_llama-101M-GQA LoRA calibration CR (the
-first document), and the thesis experiment CRs selected with `make run-experiment
-EXP=<label>` (`e1-n*`, `e2-n*`, `obj-e2-*`, `e2-n2-rep`; see `EXPERIMENTS.md`). The LoRA CR runs on an
-ephemeral **`n3-L40x1`** node group (one NVIDIA L40 48 GB per node, 28 vCPU, 58 GB RAM,
-region CANADA-1; `n3-A100x1` is the commented alternative in the file), image
-`jmukaj/gpu-fine-tuner-hf:v2.6.0`. It is
-deliberately *not* in `config/samples/kustomization.yaml`, so `kubectl apply -k
-config/samples/` never starts a GPU job by accident.
+`config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml` holds every GPU CR,
+each with an `experiment` label:
+
+| Label | Workload | Flavor, image |
+|---|---|---|
+| `lora-cal` (+ a commented objective block) | smol_llama-101M LoRA, solver pilot | `n3-L40x1`, `v2.6.0` |
+| `e1-n1` … `e1-n10` | Pythia-410M full FT, synthetic | `n3-A100x1-spot`, `v2.6.0` |
+| `e2-n1` … `e2-n10`, `obj-e2-2pt`, `obj-e2-tight`, `obj-e2-mid`, `e2-n2-rep` | Pythia-410M full FT, WikiText-103 on NFS | `n3-A100x1-spot`, `v2.8.0` |
+| `e3-n2` … `e3-n10` | E1 workload, bf16 gradient exchange | `n3-A100x1-spot`, `v2.8.0` |
+| `dbc-n1` | data-bound control (injected delay) | `n3-A100x1-spot`, `v2.8.0` |
+
+The Pythia CRs process 35,840 samples at every node count and use a `pytorchSpec.command`
+override (the default torchrun builder cannot express `--use_lora false`,
+`--synthetic_samples` or a dataset config name); their `model`/`dataset`/`training` fields
+are still set so each series has its own config hash. The file is deliberately *not* in
+`config/samples/kustomization.yaml`, so `kubectl apply -k config/samples/` never starts a
+GPU job by accident.
 
 **Prerequisites (once per cluster)**
 
@@ -924,12 +863,11 @@ config/samples/` never starts a GPU job by accident.
 NVIDIA drivers and the device plugin are preinstalled on Hyperstack clusters; nothing to apply. Hyperstack flavors bundle their GPU, so `hardware.gpuType`/`gpuCount` are
 ignored and the sample pins the GPU with the `nvidia.com/gpu: "1"` limit.
 
-**Run sequence** — the solver needs two node counts in history before it can fit α:
+> Always apply **one** CR, via `make run-experiment EXP=<label>` (it refuses if the label
+> matches more or fewer than one document). A bare `kubectl apply -f` of the file would
+> start them all and bill a GPU node group for each.
 
-> The sample file holds **several CRs**, each with an `experiment` label (`lora-cal`,
-> `e1-n1/n2/n5/n7/n10`, `e2-n1/n2/n5/n7/n10`). Always apply **one** with a label selector, or via
-> `make run-experiment EXP=<label>`; a bare `kubectl apply -f` of the file would start them
-> all and bill a GPU node group for each.
+**Pilot run sequence** — the solver needs two node counts in history before it can fit α:
 
 ```sh
 # Calibration run 1 (nodes: 1 as shipped)
@@ -952,24 +890,16 @@ the config hash that groups history entries (see [Config hash](#config-hash)).
 Watch the node group appear and disappear in the Hyperstack console under the
 cluster's **Node groups** tab.
 
-**Thesis transfer experiments (Ch 6).** The same file carries the Pythia-410M **full**
-fine-tuning series: `e1-n1`, `e1-n2`, `e1-n5`, `e1-n7`, `e1-n10` (synthetic tokens, 40k samples,
-isolates AllReduce) and `e2-n1`, `e2-n2`, `e2-n5`, `e2-n7`, `e2-n10` (WikiText-103 text mode
-from the NFS cache, 40k samples). They use a `pytorchSpec.command` override because the default torchrun builder
-cannot express `--use_lora false`, `--synthetic_samples` or a dataset config name; the
-`model`/`dataset`/`training` fields are still set so each series has its own config hash.
-Run one at a time, archive after each, discard the first run of each series as the cache
-warm-up (E2's first run also tokenises WikiText-103 once into the PVC cache):
+**Thesis series.** Run one at a time in the order of `EXPERIMENTS.md` §1, archive after
+each, and treat the first run of each series on a new cluster as a warm-up (archive as
+`*-warmup`, delete its history entry):
 
 ```sh
-make run-experiment EXP=e1-n1 && kubectl get dj e1-n1-pythia410m -w
-make hs-archive-results CR=e1-n1-pythia410m RUN=e1-n1-warmup
-make run-experiment EXP=e1-n1 ... EXP=e1-n2 ... EXP=e1-n5 ... EXP=e1-n7 ... EXP=e1-n10, then the E2 series (see EXPERIMENTS.md §1 for the order)
+make run-experiment EXP=e2-n1 && make hs-watch
+make hs-archive-results CR=e2-n1-pythia410m RUN=e2-n1-warmup
 ```
 
-Check on the first E2 run that `transfer_profile.json` shows `hook_coverage` = 1.0 and
-`nfs_read_bytes` > 0, and that `status.results.bottleneck` moves from `compute-bound`
-toward `communication-bound` as nodes increase.
+Per-run checks are in `EXPERIMENTS.md` §3.
 
 **Reading the results**
 
@@ -985,8 +915,8 @@ renders from `results/`. `make prometheus-snapshot` saves the cluster Prometheus
 the real time series. Details: [`EXPERIMENTS.md`](EXPERIMENTS.md) §7.
 
 Raw files (`all_results.json`, `transfer_profile.json`, `train_results.json`,
-`eval_results.json`, `trainer_state.json` with the per-step loss curve; the training image
-(`v2.6.0`) carries the instrumented `script/gpu/finetune.py`) land under `/exports/checkpoints` on the
+`eval_results.json`, `trainer_state.json` with the per-step loss curve; written by the
+instrumented `script/gpu/finetune.py` in the training image) land under `/exports/checkpoints` on the
 NFS server — and **every job overwrites them**, since all jobs share that output directory.
 Archive each run before starting the next:
 
@@ -1008,9 +938,8 @@ do not use it as a measured run.
 > wait belongs to provisioning. `training_seconds` runs from the PyTorchJob's `Running`
 > condition (all replica pods running) to its completion, so pod scheduling and image pull
 > sit between the two and in neither. Provisioning fails after 30 min if the nodes never
-> become usable. (Before these two changes the first Hyperstack runs booked a 173 s
-> training loop as 399 s of training time and the solver fitted α≈1 to infrastructure
-> overhead.)
+> become usable, or after `--gpu-missing-grace` (10 min) if a Ready node never advertises
+> a GPU; both delete the pool.
 
 Delete a finished CR when you no longer need its status (the node group is already
 torn down by the operator):
@@ -1059,7 +988,58 @@ cloud to confirm the pool is gone before the finalizer is removed.
 
 ---
 
-### Teardown
+### Remediation — node group creation stuck
+
+Symptom: a node group stays in `CREATING`, or nodes stay `WAITING`/`RECONCILING`, or a `dj-*`
+node group never reaches `ACTIVE`. The operator then waits in Provisioning until its 30-minute
+timeout. A stuck VM also blocks other changes: while any VM in the cluster is not `ACTIVE`, the
+API refuses to delete a node with `Cluster contains other VMs that are not in ACTIVE state:
+{<vm id>: 'ERROR'}`.
+
+1. **Find the stuck VM and its group** (read only). Set `CLUSTER_ID`, then list the nodes and
+   their VM states:
+
+   ```sh
+   curl -s https://infrahub-api.nexgencloud.com/v1/core/clusters/$CLUSTER_ID/nodes \
+     -H "api_key: $HYPERSTACK_API_KEY" \
+     | jq '.nodes[] | {node_id: .id, role, is_bastion, node_group_id, group: .node_group_name, vm_id: .instance.id, vm: .instance.name, vm_status: .instance.status, status}'
+   ```
+
+   Look for any entry whose `vm_status` is not `ACTIVE` (for example `ERROR`) and note its
+   `node_group_id`. Do not act on the bastion entry.
+
+2. **Check whether an operator CR still uses the group.** For a `dj-*` group, run
+   `kubectl get dj -A` and `kubectl get nodes -L hyperstack.cloud/node-group-name`. A CR in
+   Provisioning or Running must be deleted first (`kubectl delete dj <name>`; the operator
+   removes the pool itself).
+
+3. **Delete the whole node group, not the single VM.** Hyperstack refuses to delete the last
+   node of a group, and a single `ERROR` VM blocks node deletion in the whole cluster:
+
+   ```sh
+   curl -s -X DELETE https://infrahub-api.nexgencloud.com/v1/core/clusters/$CLUSTER_ID/node-groups/<node_group_id> \
+     -H "api_key: $HYPERSTACK_API_KEY"
+   ```
+
+   The API refuses to delete the last worker node group in a cluster. The group's VMs are
+   removed and billing stops. Any data on those VMs is lost.
+
+4. **Clear the Kubernetes leftovers.** The Node objects of a deleted group remain as
+   `NotReady,SchedulingDisabled`:
+
+   ```sh
+   kubectl delete node -l hyperstack.cloud/node-group-name=<group name>
+   ```
+
+5. **Recreate the group if you still need it.** The operator creates a new group for the next
+   run. For a manual group, create it again in the console or with `POST
+   /core/clusters/$CLUSTER_ID/node-groups`, then confirm it reaches `ACTIVE` in the nodes list
+   before you start a job on it.
+
+If the stuck VM is in a base worker group or is a master, do not delete the group. Check the
+VM state in the Hyperstack console and contact support first.
+
+### Teardown (Hyperstack)
 
 Delete the storage workload **before** destroying the cluster. If the node VMs are
 deleted while the CSI volume is still attached, the volume gets stuck in Hyperstack's
@@ -1088,15 +1068,6 @@ cd ../example/infra/hyperstack && terraform destroy
 > The Prometheus volume (`prometheus-retain`) is kept on purpose; after
 > `make monitoring-uninstall` it sits detached on the
 > [Volumes page](https://console.hyperstack.cloud/volumes) until you delete it there.
->
-> Switching an existing cluster from the former `nfs-retain` class: StorageClasses are
-> immutable, so `kubectl delete sc nfs-retain`, re-apply `nfs-hyperstack.yaml`, and patch
-> the already-provisioned PV, whose policy was fixed when it was created:
->
-> ```sh
-> kubectl patch pv $(kubectl get pvc nfs-disk -o jsonpath='{.spec.volumeName}') \
->   -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
-> ```
 
 ---
 

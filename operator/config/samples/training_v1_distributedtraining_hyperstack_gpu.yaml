@@ -38,6 +38,7 @@
 #   lora-cal   smol_llama-101M LoRA, 1 node (change nodes/name for 2)   — Ch 5 calibration
 #   (objective block, commented)                                        — Ch 5 solver
 #   e1-n1 / e1-n2 / e1-n5 / e1-n7 / e1-n10   Pythia-410M full fine-tune, synthetic data  — Ch 6 E1
+#   obj-e1-smoke   E1 workload, solver picks (smoke test of v3.6.0 + comm model)  — Ch 5, run first on a new cluster
 #   e2-n1 / e2-n2 / e2-n5 / e2-n7 / e2-n10   Pythia-410M full fine-tune, WikiText-103    — Ch 6 E2
 #
 # Node counts (lora-cal): the CR below is a fixed-topology run (calibration). Run it
@@ -665,6 +666,119 @@ spec:
         value: TUNING
 ---
 # ---------------------------------------------------------------------------
+# obj-e1-smoke: Chapter 5 - smoke test of operator v3.6.0 and the communication-aware
+# solver on the COMPLETE E1 history (added 2026-11-29, EXPERIMENTS.md section 1c).
+#
+# Same model/dataset/batch/accumulation/epochs as the e1-n* CRs, so the config hash
+# matches and the solver reads the five restored E1 entries (make restore-history
+# ONLY="e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16"). No spec.topology.
+#
+# Run BEFORE any paid E2 run. Purpose: the first live run of scalingModel auto on
+# history that carries per-step fields (expect the ScalingModel event to say
+# "communication"; an "amdahl" fallback names the reason: fix it first), a sixth live
+# prediction for 5.2, and an e1-n2 repeat. targetTime 10m was checked offline on
+# 2026-11-29 (python3 script/solver_whatif.py --hash e43e19e7e524 --target 10m --cost 1.08):
+# the Amdahl fit picks n=2 for every target above ~6m14s (the solver's floor is 2), and the
+# communication-aware model's held-out prediction for n=2 is 7m41s, so both land on 2 with
+# margin. Re-run the script if the E1 history on the cluster differs from results/. Write
+# the solver's own prediction (ScalingModel + Solver events, status.resolvedTopology) into
+# your notes and compare with the measured run afterwards; the measured 2-node wall clock
+# of e1-n2 was 8m32s. Its history entry lands in the E1 series, which is
+# complete, so it is harmless there. Image v2.8.0: same timers as v2.6.0, and this run
+# doubles as the check that the tag is pushed.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: obj-e1-smoke
+  labels:
+    experiment: obj-e1-smoke
+    series: c5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot # n3-L40x1
+    nodePoolName: dj-oe1-smoke
+  objective:                         # no explicit topology: the solver resolves it
+    targetTime: "10m"   # offline 2026-11-29 on the five E1 entries: Amdahl picks n=2 (pred 6m14s, $0.51); comm-aware held-out pred for n=2 is 7m41s; both under 10m
+    maxNodes: 10
+    scalingModel: auto               # communication when history has per-step fields, else amdahl
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: synthetic
+    split: train
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=synthetic
+      - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
+      - --synthetic_seq_len=512
+      - --validation_split_percentage=0.2
+      - --max_train_samples=35840
+      - --max_eval_samples=1000
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1                 # few optimizer steps now (156/78/39); a fixed 50 would exceed them
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False   # Pythia uses every parameter each step; the Trainer's default True adds a graph walk per iteration
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+      # - name: NCCL_DEBUG_SUBSYS
+      #   value: TUNING
+---
+# ---------------------------------------------------------------------------
 # e2-n1: Pythia-410M FULL fine-tuning, 1 node — AllReduce + NFS data loading (text mode: WikiText-103 `text` column).
 #
 # pytorchSpec.command is set because the operator's default torchrun builder
@@ -721,7 +835,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -814,7 +928,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -868,8 +982,8 @@ spec:
         value: "1"
       - name: NCCL_DEBUG
         value: INFO
-      - name: NCCL_DEBUG_SUBSYS
-        value: TUNING
+      # - name: NCCL_DEBUG_SUBSYS
+      #   value: TUNING
 ---
 # ---------------------------------------------------------------------------
 # e2-n5: Pythia-410M FULL fine-tuning, 5 nodes — AllReduce + NFS data loading (text mode: WikiText-103 `text` column).
@@ -885,7 +999,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-e2-n5
   topology:
     nodes: 5
@@ -909,7 +1023,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -963,8 +1077,8 @@ spec:
         value: "1"
       - name: NCCL_DEBUG
         value: INFO
-      - name: NCCL_DEBUG_SUBSYS
-        value: TUNING
+      # - name: NCCL_DEBUG_SUBSYS
+      #   value: TUNING
 ---
 # ---------------------------------------------------------------------------
 # e2-n7: Pythia-410M FULL fine-tuning, 7 nodes — AllReduce + NFS data loading (text mode: WikiText-103 `text` column).
@@ -980,7 +1094,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-e2-n7
   topology:
     nodes: 7
@@ -1004,7 +1118,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1075,7 +1189,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-e2-n10
   topology:
     nodes: 10
@@ -1099,7 +1213,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1182,7 +1296,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-oe2-2pt
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "17m"   # PROVISIONAL - set with script/solver_whatif.py, see header
@@ -1206,7 +1320,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1287,7 +1401,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-oe2-tight
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "10m"   # PROVISIONAL - set with script/solver_whatif.py, see header
@@ -1311,7 +1425,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1390,7 +1504,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-oe2-mid
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "12m"   # PROVISIONAL - set with script/solver_whatif.py, see header
@@ -1414,7 +1528,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1489,7 +1603,7 @@ spec:
   backend: pytorch
   hardware:
     type: gpu
-    machineType: n3-L40x1
+    machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-e2-n2-rep
   topology:
     nodes: 2
@@ -1513,7 +1627,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.6.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
       - torchrun
       - --nproc_per_node=1
@@ -1572,7 +1686,7 @@ spec:
 ---
 # ---------------------------------------------------------------------------
 # E3 : bf16 gradient exchange, counterpart of E1, 2 nodes
-# Needs image v2.7.0 with --grad_comm_dtype (not built yet). Same work, accumulation and
+# Image v2.8.0 (has --grad_comm_dtype). Same work, accumulation and
 # dataset as e1-n2; only the gradient dtype on the wire changes. 1-node baselines are the E1/E2 runs.
 # ---------------------------------------------------------------------------
 apiVersion: training.distributedtraining.io/v1
@@ -1610,7 +1724,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.7.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
     - torchrun
     - --nproc_per_node=1
@@ -1667,32 +1781,32 @@ spec:
     #   value: TUNING
 ---
 # ---------------------------------------------------------------------------
-# E4 : bf16 gradient exchange, counterpart of E2, 2 nodes
-# Needs image v2.7.0 with --grad_comm_dtype (not built yet). Same work, accumulation and
-# dataset as e2-n2; only the gradient dtype on the wire changes. 1-node baselines are the E1/E2 runs.
+# E3 : bf16 gradient exchange, counterpart of E1, 5 nodes
+# Image v2.8.0 (has --grad_comm_dtype). Same work, accumulation and
+# dataset as e1-n5; only the gradient dtype on the wire changes. 1-node baselines are the E1/E2 runs.
 # ---------------------------------------------------------------------------
 apiVersion: training.distributedtraining.io/v1
 kind: DistributedTraining
 metadata:
-  name: e4-n2-pythia410m
+  name: e3-n5-pythia410m
   labels:
-    experiment: e4-n2
-    series: e4
+    experiment: e3-n5
+    series: e3
 spec:
   backend: pytorch
   hardware:
     type: gpu
     machineType: n3-A100x1-spot
-    nodePoolName: dj-e4-n2
+    nodePoolName: dj-e3-n5
   topology:
-    nodes: 2
+    nodes: 5
     processesPerNode: 1
   outputPVCName: distributed-training-output-pvc
   model:
     name: EleutherAI/pythia-410m
     trainingScript: /workspace/scripts/finetune.py
   dataset:
-    name: wikitext/wikitext-103-raw-v1
+    name: synthetic
     split: train
   training:
     batchSize: 16
@@ -1706,7 +1820,7 @@ spec:
     lora:
       enabled: false
   pytorchSpec:
-    image: jmukaj/gpu-fine-tuner-hf:v2.7.0
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
     command:
     - torchrun
     - --nproc_per_node=1
@@ -1717,14 +1831,12 @@ spec:
     - /workspace/scripts/finetune.py
     - --model_name_or_path=EleutherAI/pythia-410m
     - --output_dir=/mnt/output/checkpoints
-    - --dataset_name=wikitext
-    - --dataset_config_name=wikitext-103-raw-v1
-    - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
-    - --pack_text=true
-    - --max_seq_length=512
+    - --dataset_name=synthetic
+    - --synthetic_samples=50000
+    - --synthetic_seq_len=512
+    - --validation_split_percentage=0.2
     - --max_train_samples=35840
     - --max_eval_samples=1000
-    - --validation_split_percentage=0.2
     - --use_lora=false
     - --per_device_train_batch_size=16
     - --per_device_eval_batch_size=8
@@ -1761,5 +1873,295 @@ spec:
       value: "1"
     - name: NCCL_DEBUG
       value: INFO
-    - name: NCCL_DEBUG_SUBSYS
-      value: TUNING
+    # - name: NCCL_DEBUG_SUBSYS
+    #   value: TUNING
+---
+# ---------------------------------------------------------------------------
+# E3 : bf16 gradient exchange, counterpart of E1, 7 nodes
+# Image v2.8.0 (has --grad_comm_dtype). Same work, accumulation and
+# dataset as e1-n7; only the gradient dtype on the wire changes. 1-node baselines are the E1/E2 runs.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e3-n7-pythia410m
+  labels:
+    experiment: e3-n7
+    series: e3
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e3-n7
+  topology:
+    nodes: 7
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: synthetic
+    split: train
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+    - torchrun
+    - --nproc_per_node=1
+    - --nnodes=$(WORLD_SIZE)
+    - --node_rank=$(RANK)
+    - --master_addr=$(MASTER_ADDR)
+    - --master_port=23456
+    - /workspace/scripts/finetune.py
+    - --model_name_or_path=EleutherAI/pythia-410m
+    - --output_dir=/mnt/output/checkpoints
+    - --dataset_name=synthetic
+    - --synthetic_samples=50000
+    - --synthetic_seq_len=512
+    - --validation_split_percentage=0.2
+    - --max_train_samples=35840
+    - --max_eval_samples=1000
+    - --use_lora=false
+    - --per_device_train_batch_size=16
+    - --per_device_eval_batch_size=8
+    - --learning_rate=2e-5
+    - --num_train_epochs=1
+    - --max_steps=-1
+    - --gradient_accumulation_steps=16
+    - --max_grad_norm=1.0
+    - --warmup_ratio=0.1
+    - --logging_steps=5
+    - --save_strategy=no
+    - --overwrite_output_dir=True
+    - --do_train=True
+    - --do_eval=True
+    - --bf16=True
+    - --ddp_backend=nccl
+    - --ddp_find_unused_parameters=False
+    - --dataloader_num_workers=2
+    - --report_to=none
+    - --profile_warmup_steps=3
+    - --grad_comm_dtype=bf16
+    resources:
+      requests:
+        cpu: "8"
+        memory: 24Gi
+      limits:
+        cpu: "8"
+        memory: 24Gi
+        nvidia.com/gpu: "1"
+    env:
+    - name: HF_HOME
+      value: /mnt/output/hf-cache
+    - name: HF_HUB_DISABLE_XET
+      value: "1"
+    - name: NCCL_DEBUG
+      value: INFO
+    # - name: NCCL_DEBUG_SUBSYS
+    #   value: TUNING
+---
+# ---------------------------------------------------------------------------
+# E3 : bf16 gradient exchange, counterpart of E1, 10 nodes
+# Image v2.8.0 (has --grad_comm_dtype). Same work, accumulation and
+# dataset as e1-n10; only the gradient dtype on the wire changes. 1-node baselines are the E1/E2 runs.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e3-n10-pythia410m
+  labels:
+    experiment: e3-n10
+    series: e3
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e3-n10
+  topology:
+    nodes: 10
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: synthetic
+    split: train
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+    - torchrun
+    - --nproc_per_node=1
+    - --nnodes=$(WORLD_SIZE)
+    - --node_rank=$(RANK)
+    - --master_addr=$(MASTER_ADDR)
+    - --master_port=23456
+    - /workspace/scripts/finetune.py
+    - --model_name_or_path=EleutherAI/pythia-410m
+    - --output_dir=/mnt/output/checkpoints
+    - --dataset_name=synthetic
+    - --synthetic_samples=50000
+    - --synthetic_seq_len=512
+    - --validation_split_percentage=0.2
+    - --max_train_samples=35840
+    - --max_eval_samples=1000
+    - --use_lora=false
+    - --per_device_train_batch_size=16
+    - --per_device_eval_batch_size=8
+    - --learning_rate=2e-5
+    - --num_train_epochs=1
+    - --max_steps=-1
+    - --gradient_accumulation_steps=16
+    - --max_grad_norm=1.0
+    - --warmup_ratio=0.1
+    - --logging_steps=5
+    - --save_strategy=no
+    - --overwrite_output_dir=True
+    - --do_train=True
+    - --do_eval=True
+    - --bf16=True
+    - --ddp_backend=nccl
+    - --ddp_find_unused_parameters=False
+    - --dataloader_num_workers=2
+    - --report_to=none
+    - --profile_warmup_steps=3
+    - --grad_comm_dtype=bf16
+    resources:
+      requests:
+        cpu: "8"
+        memory: 24Gi
+      limits:
+        cpu: "8"
+        memory: 24Gi
+        nvidia.com/gpu: "1"
+    env:
+    - name: HF_HOME
+      value: /mnt/output/hf-cache
+    - name: HF_HUB_DISABLE_XET
+      value: "1"
+    - name: NCCL_DEBUG
+      value: INFO
+    # - name: NCCL_DEBUG_SUBSYS
+    #   value: TUNING
+---
+# ---------------------------------------------------------------------------
+# dbc-n1: data-bound CONTROL, 1 node. Validates the data-load timer and the bottleneck
+# classifier against a known value: --dataload_delay_ms sleeps 400 ms per micro-batch in the
+# data collator, so the expected data-load time is 16 x 0.4 = 6.4 s per optimizer step (no
+# workers, nothing hidden by prefetch). Expect dataload_delay_expected_s_per_step = 6.4,
+# avg_dataload_s ~ 6.4, dataload fraction ~ 0.68 and status.results.bottleneck = data-bound.
+# Counterpart of the LoRA runs (compute-bound control). 7,680 samples = 30 steps, ~5 min loop.
+# Needs training image v2.8.0 (finetune.py with --dataload_delay_ms; not built yet).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: dbc-n1-pythia410m
+  labels:
+    experiment: dbc-n1
+    series: dbc
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot # n3-L40x1
+    nodePoolName: dj-dbc-n1
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: synthetic/dataload-delay-400ms   # own config hash: keeps this run out of the E1 series
+    split: train
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=synthetic
+      - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
+      - --synthetic_seq_len=512
+      - --validation_split_percentage=0.2
+      - --max_train_samples=7680
+      - --max_eval_samples=1000
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1                 # few optimizer steps now (156/78/39); a fixed 50 would exceed them
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False   # Pythia uses every parameter each step; the Trainer's default True adds a graph walk per iteration
+      - --dataloader_num_workers=0   # no prefetch: the delay is fully exposed
+      - --report_to=none
+      - --profile_warmup_steps=3
+      - --dataload_delay_ms=400          # 16 micro-batches x 0.4 s = 6.4 s per step vs ~3 s compute
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO

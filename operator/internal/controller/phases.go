@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -223,11 +225,23 @@ func (r *DistributedTrainingReconciler) reconcileProvisioning(
 	}
 
 	if ready < int(desired) {
+		// A node that is Ready but never advertises a GPU will not get one by
+		// waiting (seen on Hyperstack spot capacity: the VM comes up without its
+		// device). Fail now instead of billing the whole pool until the timeout.
+		if requireGPU {
+			if missing, err := r.gpuMissingNodesInPool(ctx, poolName, time.Now()); err != nil {
+				logger.Error(err, "Could not check pool nodes for a missing GPU", "pool", poolName)
+			} else if len(missing) > 0 {
+				r.Recorder.Event(job, corev1.EventTypeWarning, "GPUMissing", describeGPUMissing(missing, r.gpuMissingGrace()))
+				return r.failProvisioningAndTearDown(ctx, job, poolName,
+					fmt.Sprintf("node pool %s: %s; the VM most likely came up without its GPU — re-apply the CR to get new nodes",
+						poolName, describeGPUMissing(missing, r.gpuMissingGrace())))
+			}
+		}
 		if job.Status.ProvisioningStartTime != nil && time.Since(job.Status.ProvisioningStartTime.Time) > provisioningTimeout {
-			return r.setFailed(ctx, job,
+			return r.failProvisioningAndTearDown(ctx, job, poolName,
 				fmt.Sprintf("node pool %s: only %d/%d nodes became ready%s within %s",
-					poolName, ready, desired, map[bool]string{true: " with an allocatable GPU", false: ""}[requireGPU], provisioningTimeout),
-				nil)
+					poolName, ready, desired, map[bool]string{true: " with an allocatable GPU", false: ""}[requireGPU], provisioningTimeout))
 		}
 		logger.Info("waiting for nodes to become Ready", "ready", ready, "desired", desired, "requireGPU", requireGPU)
 		patch := client.MergeFrom(job.DeepCopy())
@@ -353,6 +367,122 @@ func nodeReadyForJob(node map[string]any, requireGPU bool) bool {
 	}
 	q, err := resource.ParseQuantity(gpuStr)
 	return err == nil && q.Value() >= 1
+}
+
+// defaultGPUMissingGrace is how long a node may stay kubelet-Ready without an
+// allocatable GPU before the run fails. The NVIDIA device plugin normally needs
+// ~2 min after a node joins; --gpu-missing-grace overrides it.
+const defaultGPUMissingGrace = 10 * time.Minute
+
+func (r *DistributedTrainingReconciler) gpuMissingGrace() time.Duration {
+	if r.GPUMissingGrace > 0 {
+		return r.GPUMissingGrace
+	}
+	return defaultGPUMissingGrace
+}
+
+// nfdNvidiaLabel is set by Node Feature Discovery when it finds an NVIDIA PCI
+// device (vendor 10de). Its absence on a GPU node means the VM has no visible GPU,
+// rather than a device plugin that is late.
+const nfdNvidiaLabel = "feature.node.kubernetes.io/pci-10de.present"
+
+// gpuMissingNode is a pool node that has been Ready for longer than the grace
+// period without advertising nvidia.com/gpu.
+type gpuMissingNode struct {
+	name       string
+	readyFor   time.Duration
+	pciVisible bool // NFD saw an NVIDIA PCI device: the device plugin, not the VM, is the problem
+}
+
+// gpuMissingNodes returns the nodes that have been kubelet-Ready for longer than
+// grace at now and still have no allocatable nvidia.com/gpu. Pure function,
+// unit-tested in phases_test.go.
+func gpuMissingNodes(nodes []map[string]any, now time.Time, grace time.Duration) []gpuMissingNode {
+	var out []gpuMissingNode
+	for _, node := range nodes {
+		if nodeReadyForJob(node, true) {
+			continue // has its GPU
+		}
+		conditions, _, _ := unstructured.NestedSlice(node, "status", "conditions")
+		for _, c := range conditions {
+			cmap, ok := c.(map[string]any)
+			if !ok || cmap["type"] != "Ready" || cmap["status"] != "True" {
+				continue
+			}
+			ts, _ := cmap["lastTransitionTime"].(string)
+			since, err := time.Parse(time.RFC3339, ts)
+			if err != nil || now.Sub(since) < grace {
+				break
+			}
+			name, _, _ := unstructured.NestedString(node, "metadata", "name")
+			labels, _, _ := unstructured.NestedStringMap(node, "metadata", "labels")
+			out = append(out, gpuMissingNode{
+				name:       name,
+				readyFor:   now.Sub(since).Round(time.Second),
+				pciVisible: labels[nfdNvidiaLabel] == "true",
+			})
+			break
+		}
+	}
+	return out
+}
+
+// describeGPUMissing renders the nodes for an event and the failure message.
+func describeGPUMissing(missing []gpuMissingNode, grace time.Duration) string {
+	parts := make([]string, 0, len(missing))
+	for _, m := range missing {
+		cause := "no NVIDIA PCI device visible (no NFD pci-10de label)"
+		if m.pciVisible {
+			cause = "NVIDIA PCI device visible, but the device plugin advertises no GPU"
+		}
+		parts = append(parts, fmt.Sprintf("node %s Ready for %s (grace %s) without an allocatable nvidia.com/gpu: %s",
+			m.name, m.readyFor, grace, cause))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// gpuMissingNodesInPool applies gpuMissingNodes to the pool's nodes.
+func (r *DistributedTrainingReconciler) gpuMissingNodesInPool(ctx context.Context, poolName string, now time.Time) ([]gpuMissingNode, error) {
+	nodeList := &unstructured.UnstructuredList{}
+	nodeList.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "NodeList"})
+	if err := r.List(ctx, nodeList, client.MatchingLabels{r.Cloud.NodePoolLabelKey(): poolName}); err != nil {
+		return nil, err
+	}
+	nodes := make([]map[string]any, 0, len(nodeList.Items))
+	for _, n := range nodeList.Items {
+		nodes = append(nodes, n.Object)
+	}
+	return gpuMissingNodes(nodes, now, r.gpuMissingGrace()), nil
+}
+
+// failProvisioningAndTearDown fails the job and starts the node pool deletion in
+// the same status write. A Failed job is terminal and nothing else would delete
+// its pool before the CR itself is deleted, so without this a provisioning failure
+// kept the nodes billing. The delete operation is recorded as TeardownOperationID,
+// so deleting the CR later waits for this deletion instead of starting another.
+func (r *DistributedTrainingReconciler) failProvisioningAndTearDown(
+	ctx context.Context,
+	job *trainingv1.DistributedTraining,
+	poolName, reason string,
+) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	base := job.DeepCopy()
+	opID, err := r.Cloud.DeleteNodePool(ctx, poolName)
+	if err != nil {
+		logger.Error(err, "Could not delete node pool after the provisioning failure; deleting the CR retries it", "pool", poolName)
+		reason += " (node pool deletion failed: delete the CR to retry it)"
+	} else {
+		logger.Info("Started node pool deletion after the provisioning failure", "pool", poolName, "operation", opID)
+		job.Status.TeardownOperationID = opID
+		reason += "; node pool deletion started"
+	}
+	r.Recorder.Event(job, corev1.EventTypeWarning, "Failed", reason)
+	job.Status.Phase = trainingv1.PhaseFailed
+	job.Status.Message = reason
+	if perr := r.Status().Patch(ctx, job, client.MergeFrom(base)); perr != nil {
+		return ctrl.Result{}, fmt.Errorf("patching Failed status: %w", perr)
+	}
+	return ctrl.Result{}, nil
 }
 
 // countReadyNodesInPool lists nodes by the provider's label key and counts
@@ -663,13 +793,7 @@ func (r *DistributedTrainingReconciler) reconcileCollecting(
 	}
 
 	// --- Classify the dominant transfer bottleneck (instrumented runs only) ---
-	if class, ok := classifyBottleneck(results.Metrics); ok {
-		results.Bottleneck = class
-		r.Recorder.Event(job, corev1.EventTypeNormal, "Bottleneck",
-			fmt.Sprintf("Run is %s (allreduce=%s dataload=%s compute=%s)",
-				class, results.Metrics["allreduceFraction"],
-				results.Metrics["dataloadFraction"], results.Metrics["computeFraction"]))
-	}
+	r.recordBottleneck(job, results)
 
 	// --- Write history (all Succeeded runs, pytorch/spark only) ---
 	r.writeHistoryEntry(ctx, job, results)
@@ -690,6 +814,46 @@ func (r *DistributedTrainingReconciler) reconcileCollecting(
 // computeBoundThreshold is the compute-fraction above which a run is classified
 // compute-bound regardless of the comm/data split.
 const computeBoundThreshold = 0.6
+
+// recordBottleneck sets the bottleneck class and its margin on the results and
+// reports both as an event. Uninstrumented runs (no fractions) are left alone.
+func (r *DistributedTrainingReconciler) recordBottleneck(job *trainingv1.DistributedTraining, results *trainingv1.JobResults) {
+	class, ok := classifyBottleneck(results.Metrics)
+	if !ok {
+		return
+	}
+	results.Bottleneck = class
+	margin, _ := bottleneckMargin(results.Metrics)
+	results.BottleneckMargin = fmt.Sprintf("%.3f", margin)
+	note := ""
+	if margin < borderlineMargin {
+		note = fmt.Sprintf(", borderline: within %.2f of a class boundary", borderlineMargin)
+	}
+	r.Recorder.Event(job, corev1.EventTypeNormal, "Bottleneck",
+		fmt.Sprintf("Run is %s (allreduce=%s dataload=%s compute=%s; margin %.3f%s)",
+			class, results.Metrics["allreduceFraction"],
+			results.Metrics["dataloadFraction"], results.Metrics["computeFraction"], margin, note))
+}
+
+// borderlineMargin is the margin below which a bottleneck class is reported as
+// borderline: run-to-run differences of a few hundredths in the fractions are
+// normal, so such a class can flip on a repeat.
+const borderlineMargin = 0.05
+
+// bottleneckMargin is the distance of the run from the boundary that decided its
+// class (see JobResults.BottleneckMargin). Same inputs as classifyBottleneck.
+func bottleneckMargin(metrics map[string]string) (float64, bool) {
+	ar, ok1 := parseFloatMetric(metrics, "allreduceFraction")
+	dl, ok2 := parseFloatMetric(metrics, "dataloadFraction")
+	cp, ok3 := parseFloatMetric(metrics, "computeFraction")
+	if !ok1 || !ok2 || !ok3 {
+		return 0, false
+	}
+	if cp >= computeBoundThreshold {
+		return cp - computeBoundThreshold, true
+	}
+	return math.Min(computeBoundThreshold-cp, math.Abs(ar-dl)), true
+}
 
 // classifyBottleneck derives the dominant overhead class from the instrumented
 // transfer fractions. Returns ok=false when the run is not instrumented (the

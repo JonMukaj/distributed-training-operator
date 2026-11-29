@@ -28,7 +28,15 @@ const sampleTransferProfile = `{
   "checkpoint_size_bytes": 820000000,
   "allreduce_bandwidth_MBs": 12960.0,
   "nfs_read_bandwidth_MBs": 0.5,
-  "nfs_write_bandwidth_MBs": 0.08
+  "nfs_write_bandwidth_MBs": 0.08,
+  "avg_compute_s": 0.3,
+  "avg_dataload_s": 0.05,
+  "batch_size": 16,
+  "gradient_accumulation_steps": 16,
+  "grad_comm_dtype": "bf16",
+  "nfs_server_read_bytes": 734003200,
+  "nfs_server_write_bytes": 1625000000,
+  "nfs_server_read_bandwidth_MBs": 5.25
 }`
 
 func TestTransferProfileUnmarshal(t *testing.T) {
@@ -74,10 +82,33 @@ func TestFoldTransferMetrics(t *testing.T) {
 		"allreduceBandwidthMBs": "12960.0000",
 		"nfsReadBandwidthMBs":   "0.5000",
 		"nfsWriteBandwidthMBs":  "0.0800",
+		// per-step costs for the communication-aware solver model
+		"stepComputeSeconds":   "0.300000",
+		"stepDataloadSeconds":  "0.050000",
+		"stepAllreduceSeconds": "0.125000", // total_allreduce_s / num_steps
+		"samplesPerNodeStep":   "256",
+		"gradCommDtype":        "bf16",
+		// NFS client counters (image v2.8.0)
+		"nfsServerReadBytes":        "734003200",
+		"nfsServerWriteBytes":       "1625000000",
+		"nfsServerReadBandwidthMBs": "5.2500",
 	}
 	for k, v := range want {
 		if metrics[k] != v {
 			t.Errorf("metrics[%q] = %q, want %q", k, metrics[k], v)
+		}
+	}
+}
+
+// TestFoldTransferMetricsOldProfile: a profile without per-step fields (image older
+// than v2.5) adds none of them, so the solver keeps using Amdahl for that history.
+func TestFoldTransferMetricsOldProfile(t *testing.T) {
+	metrics := make(map[string]string)
+	foldTransferMetrics(transferProfile{AllReduceFraction: 0.2}, metrics)
+	for _, k := range []string{"stepComputeSeconds", "stepAllreduceSeconds", "samplesPerNodeStep", "gradCommDtype",
+		"nfsServerReadBytes"} {
+		if _, ok := metrics[k]; ok {
+			t.Errorf("metrics[%q] set from a profile without per-step data", k)
 		}
 	}
 }

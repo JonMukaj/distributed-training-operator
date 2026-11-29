@@ -136,6 +136,16 @@ func (r *DistributedTrainingReconciler) writeHistoryEntry(
 		hist.Spec.NFSReadBandwidthMBs = m["nfsReadBandwidthMBs"]
 		hist.Spec.GradSizeBytes = parseInt64(m["gradSizeBytes"])
 		hist.Spec.TotalAllReduceBytes = parseInt64(m["totalAllreduceBytes"])
+		// Per-step costs for the communication-aware solver model.
+		hist.Spec.InnerSeconds = m["trainRuntimeSeconds"]
+		hist.Spec.StepComputeSeconds = m["stepComputeSeconds"]
+		hist.Spec.StepDataloadSeconds = m["stepDataloadSeconds"]
+		hist.Spec.StepAllReduceSeconds = m["stepAllreduceSeconds"]
+		hist.Spec.SamplesPerNodeStep = int32(parseInt64(m["samplesPerNodeStep"]))
+		hist.Spec.GradCommDtype = m["gradCommDtype"]
+		if hist.Spec.GradCommDtype == "" && hist.Spec.StepComputeSeconds != "" {
+			hist.Spec.GradCommDtype = gradCommDtype(job.Spec.PytorchSpec)
+		}
 	}
 
 	if err := r.Create(ctx, hist); err != nil {
@@ -264,6 +274,29 @@ func extractThroughput(backend trainingv1.BackendType, results *trainingv1.JobRe
 	return f, nil
 }
 
+// defaultGradCommDtype is the gradient dtype the training script sends when
+// --grad_comm_dtype is not given.
+const defaultGradCommDtype = "fp32"
+
+// gradCommDtype returns the value of the training script's --grad_comm_dtype
+// flag from a command override (either "--grad_comm_dtype=bf16" or
+// "--grad_comm_dtype bf16"), or the fp32 default when the flag is absent.
+func gradCommDtype(ps *trainingv1.PytorchSpec) string {
+	if ps == nil {
+		return defaultGradCommDtype
+	}
+	const flag = "--grad_comm_dtype"
+	for i, arg := range ps.Command {
+		if v, ok := strings.CutPrefix(arg, flag+"="); ok {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+		if arg == flag && i+1 < len(ps.Command) {
+			return strings.ToLower(strings.TrimSpace(ps.Command[i+1]))
+		}
+	}
+	return defaultGradCommDtype
+}
+
 // computeConfigHash returns a backend-aware SHA256 hash (63 hex chars) that
 // identifies a "same job" configuration for history grouping.
 func computeConfigHash(job *trainingv1.DistributedTraining) string {
@@ -298,6 +331,13 @@ func computeConfigHash(job *trainingv1.DistributedTraining) string {
 			strconv.Itoa(int(tr.GradAccumulationSteps)),
 			strconv.Itoa(int(tr.Epochs)),
 			tr.ValidationSplit,
+		}
+		// The gradient dtype on the wire changes the AllReduce volume and so the
+		// throughput at every n > 1: bf16 and fp32 runs must not share a history
+		// series. Appended only when it differs from the fp32 default, so every
+		// hash recorded before this field existed stays valid.
+		if dt := gradCommDtype(job.Spec.PytorchSpec); dt != defaultGradCommDtype {
+			parts = append(parts, "gradCommDtype="+dt)
 		}
 	case trainingv1.BackendSpark:
 		ss := job.Spec.SparkSpec

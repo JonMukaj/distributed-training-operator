@@ -49,6 +49,33 @@ def newest_item(path):
     return items[-1], len(items)
 
 
+def backfill_step_fields(run_dir, spec):
+    """Entries written by operators older than v3.6.0 lack the per-step fields the communication-aware
+    solver model reads. Fill them from the archived transfer_profile.json and all_results.json, exactly as
+    the current collector would have (pytorch.go foldTransferMetrics). Returns the names of the added fields."""
+    import json
+    tp_path, ar_path = run_dir / "transfer_profile.json", run_dir / "all_results.json"
+    tp = json.loads(tp_path.read_text()) if tp_path.exists() else {}
+    ar = json.loads(ar_path.read_text()) if ar_path.exists() else {}
+    new = {}
+    if ar.get("train_runtime"):
+        new["innerSeconds"] = f"{ar['train_runtime']:.3f}"
+    if tp.get("num_steps"):
+        new["stepComputeSeconds"] = f"{tp['avg_compute_s']:.6f}"
+        new["stepDataloadSeconds"] = f"{tp['avg_dataload_s']:.6f}"
+        new["stepAllReduceSeconds"] = f"{tp['total_allreduce_s'] / tp['num_steps']:.6f}"
+    if tp.get("batch_size") and tp.get("gradient_accumulation_steps"):
+        new["samplesPerNodeStep"] = int(tp["batch_size"] * tp["gradient_accumulation_steps"])
+    if new.get("stepComputeSeconds"):
+        cr_path = run_dir / "cr.yaml"
+        cr_spec = ((yaml.safe_load(cr_path.read_text()) or {}).get("spec") or {}) if cr_path.exists() else {}
+        new["gradCommDtype"] = tp.get("grad_comm_dtype") or sw.grad_comm_dtype(cr_spec)
+    added = [k for k in new if k not in spec]
+    for k in added:
+        spec[k] = new[k]
+    return added
+
+
 def clean(item):
     meta = {k: v for k, v in item["metadata"].items() if k not in DROP}
     return {"apiVersion": item.get("apiVersion", "training.distributedtraining.io/v1"),
@@ -80,6 +107,14 @@ def main():
         item, n = got
         if n > 1:
             print(f"[note] {run}: archive holds {n} entries, restoring the newest only")
+        added = backfill_step_fields(hf.parent, item["spec"])
+        if added:
+            print(f"[note] {run}: added per-step fields from the archive ({', '.join(added)})")
+        fixed = sw.run_hash(hf.parent, item["spec"])
+        if fixed != item["spec"].get("configHash"):
+            # Restore under the hash the current operator computes, so the entry joins its own series.
+            item["spec"]["configHash"] = fixed
+            item.setdefault("metadata", {}).setdefault("labels", {})["config-hash"] = fixed
         picked.append((run, item))
     if not picked:
         sys.exit("nothing to restore")

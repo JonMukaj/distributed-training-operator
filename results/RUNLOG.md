@@ -5,4 +5,12 @@ put anomalies in `results/<RUN>/notes.txt` and regenerate.
 
 | date | run | series | kind | n | provisioning | training | inner loop | samples/s (wall) | alpha (wall) | bottleneck | eval loss | cost $ | anomalies |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-24 | e1-n1-b16 | e1 | fixed | 1 | 7m45s | 7m48s | 7m20s | 76.6 | - | compute-bound | 10.815 | 0.28 |  |
+| 2026-11-24 | e1-n1-b16 | e1 | fixed | 1 | 5m23s | 7m40s | 7m15s | 77.9 | - | compute-bound | 10.816 | 0.23 |  |
+| 2026-11-24 | e1-n2-b16 | e1 | fixed | 2 | 7m04s | 8m32s | 7m17s | 70.0 | 1.226 | communication-bound | 10.826 | 0.56 |  |
+| 2026-11-24 | e1-n5-b16 | e1 | fixed | 5 | 8m45s | 5m44s | 4m05s | 104.2 | 0.685 | communication-bound | 10.857 | 1.30 |  |
+| 2026-11-24 | e1-n7-b16 | e1 | fixed | 7 | 8m25s | 5m02s | 3m18s | 118.7 | 0.599 | communication-bound | 10.876 | 1.69 |  |
+| 2026-11-24 | e1-n10-b16 | e1 | fixed | 10 | 10m05s | 4m39s | 2m55s | 128.5 | 0.563 | communication-bound | 10.902 | 2.65 |  |
+| 2026-11-25 | e2-n1 | e2 | fixed | 1 | 6m44s | 7m48s | 7m24s | 76.6 | - | compute-bound | 2.638 | 0.26 |  |
+| 2026-11-26 | e2-n2 | e2 | fixed | 2 | 8m25s | 11m29s | 7m39s | 52.0 | 1.944 | communication-bound | 2.660 | 0.72 | cold dataset cache: first WikiText run on a rebuilt cluster (no e2 warm-up there); start-up ~135 s longer than other 2-node runs (GPU busy from 225-255 s after Running vs 90-120 s; nfs_read_bytes 0.8 MB = cache-build signature, like e2-n1-warmup). Inner loop and transfer profile valid; wall clock, wall alpha and history trainingSeconds inflated - replace its history entry (e.g. by e2-n2-rep) before E2 objective runs. |
+| 2026-11-27 | e3-n2 | e3 | fixed | 2 | 6m04s | 7m18s | 5m46s | 81.8 | - | compute-bound | 10.826 | 0.48 |  |
+| 2026-11-27 | e4-n2 | e4 | fixed | 2 | 7m24s | 7m20s | 5m48s | 81.5 | - | compute-bound | 2.658 | 0.53 |  |

@@ -80,10 +80,21 @@ spec:
                 description: DataloadFraction is the fraction of training time spent
                   waiting for data.
                 type: string
+              gradCommDtype:
+                description: |-
+                  GradCommDtype is the dtype gradients were exchanged in (fp32 or bf16);
+                  empty means fp32.
+                type: string
               gradSizeBytes:
                 description: GradSizeBytes is the per-step gradient size in bytes.
                 format: int64
                 type: integer
+              innerSeconds:
+                description: |-
+                  InnerSeconds is the training loop alone (the Trainer's train_runtime), in
+                  seconds. TrainingSeconds minus InnerSeconds is the serial remainder
+                  (model load, evaluation, save).
+                type: string
               machineType:
                 description: MachineType is the GCE machine type used for this run.
                 type: string
@@ -103,6 +114,25 @@ spec:
                   T_provision in seconds.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+              samplesPerNodeStep:
+                description: |-
+                  SamplesPerNodeStep is the samples one node processes per optimizer step
+                  (per-device batch size x gradient accumulation steps).
+                format: int32
+                type: integer
+              stepAllReduceSeconds:
+                description: |-
+                  StepAllReduceSeconds is the mean gradient AllReduce time per optimizer step
+                  (0 on one node).
+                type: string
+              stepComputeSeconds:
+                description: StepComputeSeconds is the mean compute time per optimizer
+                  step and node.
+                type: string
+              stepDataloadSeconds:
+                description: StepDataloadSeconds is the mean exposed data-load time
+                  per optimizer step.
+                type: string
               throughput:
                 anyOf:
                 - type: integer

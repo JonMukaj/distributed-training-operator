@@ -228,7 +228,7 @@ cloud-reset-cr: ## Delete all DistributedTraining CRs and apply $(SAMPLE_CR). Hy
 HS_SAMPLES := config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml
 
 .PHONY: run-experiment
-run-experiment: ## Apply ONE CR from the Hyperstack sample file by its `experiment` label. Usage: make run-experiment EXP=e1-n1 (lora-cal | e1-n1 | e1-n2 | e1-n5 | e1-n7 | e1-n10 | e2-n1 | e2-n2 | e2-n5 | e2-n7 | e2-n10 | obj-e2-2pt | obj-e2-tight | obj-e2-mid | e2-n2-rep)
+run-experiment: ## Apply ONE CR from the Hyperstack sample file by its `experiment` label. Usage: make run-experiment EXP=e1-n1 (lora-cal | e1-n1 | e1-n2 | e1-n5 | e1-n7 | e1-n10 | e2-n1 | e2-n2 | e2-n5 | e2-n7 | e2-n10 | obj-e1-smoke | obj-e2-2pt | obj-e2-tight | obj-e2-mid | e2-n2-rep)
 	@test -n "$(EXP)" || { echo "usage: make run-experiment EXP=<experiment label>"; grep -ho 'experiment: [a-z0-9-]*' $(HS_SAMPLES) | sort -u | sed 's/^/  /'; exit 1; }
 	@n=$$(kubectl apply -f $(HS_SAMPLES) -l experiment=$(EXP) --dry-run=client -o name | wc -l); \
 	test "$$n" -eq 1 || { echo "label experiment=$(EXP) matches $$n CRs, expected exactly 1"; exit 1; }

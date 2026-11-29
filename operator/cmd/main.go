@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -72,6 +73,7 @@ func main() {
 		defaultDiskSizeGb     int
 
 		defaultCalibrationNodes        int
+		gpuMissingGrace                time.Duration
 		machineCostsConfigMapName      string
 		machineCostsConfigMapNamespace string
 		nodeServiceAccount             string
@@ -114,6 +116,9 @@ func main() {
 		"Default boot disk size in GB for ephemeral node pool nodes.")
 	flag.IntVar(&defaultCalibrationNodes, "default-calibration-nodes", 2,
 		"Node count used for the first calibration run when no history exists for a job configuration.")
+	flag.DurationVar(&gpuMissingGrace, "gpu-missing-grace", 10*time.Minute,
+		"How long a node of a GPU job's pool may be Ready without an allocatable GPU before the job fails "+
+			"and its pool is deleted (the device plugin normally needs about 2 min).")
 	flag.StringVar(&machineCostsConfigMapName, "machine-costs-configmap", "machine-costs",
 		"Name of the ConfigMap containing per-machine-type hourly costs (used by the topology solver and cost tracking).")
 	flag.StringVar(&machineCostsConfigMapNamespace, "machine-costs-namespace", "distributed-training-system",
@@ -230,6 +235,7 @@ func main() {
 		machineCostsConfigMapNamespace,
 		nodeServiceAccount,
 	)
+	reconciler.GPUMissingGrace = gpuMissingGrace
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to set up DistributedTraining controller")

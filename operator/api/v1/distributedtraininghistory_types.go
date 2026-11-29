@@ -89,6 +89,40 @@ type DistributedTrainingHistorySpec struct {
 	// TotalAllReduceBytes is the total bytes moved by AllReduce across the run.
 	// +optional
 	TotalAllReduceBytes int64 `json:"totalAllReduceBytes,omitempty"`
+
+	// --- Per-step costs (optional) ---
+	// Inputs of the communication-aware scaling model: the solver predicts
+	// step(n) = compute + data load + AllReduce(n) from these instead of fitting
+	// a single alpha. Populated from transfer_profile.json and all_results.json.
+
+	// InnerSeconds is the training loop alone (the Trainer's train_runtime), in
+	// seconds. TrainingSeconds minus InnerSeconds is the serial remainder
+	// (model load, evaluation, save).
+	// +optional
+	InnerSeconds string `json:"innerSeconds,omitempty"`
+
+	// StepComputeSeconds is the mean compute time per optimizer step and node.
+	// +optional
+	StepComputeSeconds string `json:"stepComputeSeconds,omitempty"`
+
+	// StepDataloadSeconds is the mean exposed data-load time per optimizer step.
+	// +optional
+	StepDataloadSeconds string `json:"stepDataloadSeconds,omitempty"`
+
+	// StepAllReduceSeconds is the mean gradient AllReduce time per optimizer step
+	// (0 on one node).
+	// +optional
+	StepAllReduceSeconds string `json:"stepAllReduceSeconds,omitempty"`
+
+	// SamplesPerNodeStep is the samples one node processes per optimizer step
+	// (per-device batch size x gradient accumulation steps).
+	// +optional
+	SamplesPerNodeStep int32 `json:"samplesPerNodeStep,omitempty"`
+
+	// GradCommDtype is the dtype gradients were exchanged in (fp32 or bf16);
+	// empty means fp32.
+	// +optional
+	GradCommDtype string `json:"gradCommDtype,omitempty"`
 }
 
 // DistributedTrainingHistory is the Schema for per-run throughput history used by the topology solver.

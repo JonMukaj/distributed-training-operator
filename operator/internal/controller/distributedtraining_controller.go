@@ -64,6 +64,10 @@ type DistributedTrainingReconciler struct {
 
 	// NodeServiceAccount is the IAM service account email attached to operator-created node pools.
 	NodeServiceAccount string
+
+	// GPUMissingGrace is how long a pool node may be Ready without an allocatable
+	// GPU before a GPU job fails (0 = defaultGPUMissingGrace).
+	GPUMissingGrace time.Duration
 }
 
 // NewDistributedTrainingReconciler constructs a reconciler with the given cloud

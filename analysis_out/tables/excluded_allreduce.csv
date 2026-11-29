@@ -1,0 +1,3 @@
+run,n,reason,reported AllReduce fraction,reported MB/s
+distributedtraining-llm-gpu-2,2,AllReduce timer predates the CUDA-event fix,0.0042,2808.2
+distributedtraining-llm-gpu-obj-3,2,AllReduce timer predates the CUDA-event fix,0.0077,1512.6

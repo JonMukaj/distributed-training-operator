@@ -25,9 +25,19 @@ RUN pip install --no-deps torch==2.4.1
 
 WORKDIR /workspace/scripts
 COPY requirements.txt .
-RUN grep -vE '^\s*torch==' requirements.txt > /tmp/requirements.txt \
-    && pip install -r /tmp/requirements.txt \
-    && python -c "import torch, transformers, datasets, peft, accelerate; print('torch', torch.__version__, 'cuda build', torch.version.cuda, 'transformers', transformers.__version__)" \
+# The constraints keep the torch / CUDA / NCCL stack installed above. Without them pip
+# re-resolves torch as a dependency of peft and upgrades it to the newest release
+# (torch 2.15 + CUDA 13.2 when built on 2026-11-27), which changes NCCL and makes the
+# timings incomparable with earlier images. The final check fails the build if that recurs.
+RUN printf '%s\n' torch==2.4.1 triton==3.0.0 nvidia-nccl-cu12==2.20.5 nvidia-cudnn-cu12==9.1.0.70 \
+      nvidia-cublas-cu12==12.1.3.1 nvidia-cuda-runtime-cu12==12.1.105 nvidia-cuda-nvrtc-cu12==12.1.105 \
+      nvidia-cusparse-cu12==12.1.0.106 nvidia-cusolver-cu12==11.4.5.107 nvidia-cufft-cu12==11.0.2.54 \
+      nvidia-curand-cu12==10.3.2.106 nvidia-cuda-cupti-cu12==12.1.105 nvidia-nvtx-cu12==12.1.105 \
+      > /tmp/constraints.txt \
+    && grep -vE '^\s*torch==' requirements.txt > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt -c /tmp/constraints.txt \
+    && python -c "import torch, transformers, datasets, peft, accelerate; print('torch', torch.__version__, 'cuda build', torch.version.cuda, 'nccl', torch.cuda.nccl.version(), 'transformers', transformers.__version__); assert torch.__version__.startswith('2.4.1'), 'torch was upgraded: ' + torch.__version__; assert torch.cuda.nccl.version() == (2, 20, 5), torch.cuda.nccl.version()" \
+    && pip freeze > /workspace/pip-freeze.txt \
     && torchrun --help >/dev/null
 
 # The operator launches /workspace/scripts/finetune.py (spec.model.trainingScript).

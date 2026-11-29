@@ -1,0 +1,10 @@
+run,series,kind,n,provisioning,training,inner loop,samples/s (wall),compute,allreduce,dataload,class,eval loss,ppl,cost $
+e1-n1-b16,e1,fixed,1,5m23s,7m40s,7m15s,77.9,0.986,0.000,0.014,compute-bound,10.816,49792.06,0.23
+e1-n2-b16,e1,fixed,2,7m04s,8m32s,7m17s,70.0,0.476,0.516,0.008,communication-bound,10.826,50319.07,0.56
+e1-n5-b16,e1,fixed,5,8m45s,5m44s,4m05s,104.2,0.355,0.636,0.008,communication-bound,10.857,51897.16,1.30
+e1-n7-b16,e1,fixed,7,8m25s,5m02s,3m18s,118.7,0.317,0.677,0.006,communication-bound,10.876,52867.83,1.69
+e1-n10-b16,e1,fixed,10,10m05s,4m39s,2m55s,128.5,0.241,0.753,0.006,communication-bound,10.902,54300.74,2.65
+e2-n1,e2,fixed,1,6m44s,7m48s,7m24s,76.6,0.985,0.000,0.015,compute-bound,2.638,13.98,0.26
+e2-n2,e2,fixed,2,8m25s,11m29s,7m39s,52.0,0.475,0.514,0.011,communication-bound,2.660,14.29,0.72
+e3-n2,e3,fixed,2,6m04s,7m18s,5m46s,81.8,0.606,0.379,0.015,compute-bound,10.826,50324.54,0.48
+e4-n2,e4,fixed,2,7m24s,7m20s,5m48s,81.5,0.604,0.381,0.015,compute-bound,2.658,14.27,0.53

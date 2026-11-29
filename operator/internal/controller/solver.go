@@ -70,8 +70,10 @@ func (r *DistributedTrainingReconciler) runSolver(
 	logger.Info("scaling model estimated", "alpha", mp.alpha, "pBaseline", mp.pBaseline, "W", mp.w, "tProvAvg", mp.tProvAvg)
 	solverAlphaGauge.WithLabelValues(job.Namespace, job.Name).Set(mp.alpha)
 
-	// ── Step 2: C_h availability ──────────────────────────────────────────────
 	machineType := r.effectiveMachineType(job)
+	r.selectScalingModel(ctx, job, history, machineType, &mp)
+
+	// ── Step 2: C_h availability ──────────────────────────────────────────────
 	ch, chKnown, err := r.getMachineCost(ctx, machineType)
 	if err != nil {
 		logger.Error(err, "error reading machine cost ConfigMap — treating as not found")
@@ -127,7 +129,7 @@ func (r *DistributedTrainingReconciler) solveTimeOnly(
 		return trainingv1.ResolvedTopology{}, fmt.Errorf("parsing targetTime: %w", err)
 	}
 
-	nTime := binarySearchMinN(2, maxNodes, tTarget, mp)
+	nTime := minNodesForTime(maxNodes, tTarget, mp)
 	if predT(nTime, mp) > tTarget {
 		r.Recorder.Event(job, corev1.EventTypeWarning, "SolverWarning",
 			fmt.Sprintf("targetTime %s unreachable at maxNodes=%d — using maxNodes", job.Spec.Objective.TargetTime, maxNodes))
@@ -147,7 +149,7 @@ func (r *DistributedTrainingReconciler) solveTimeOnlyWithCost(
 		return trainingv1.ResolvedTopology{}, fmt.Errorf("parsing targetTime: %w", err)
 	}
 
-	nTime := binarySearchMinN(2, maxNodes, tTarget, mp)
+	nTime := minNodesForTime(maxNodes, tTarget, mp)
 	if predT(nTime, mp) > tTarget {
 		r.Recorder.Event(job, corev1.EventTypeWarning, "SolverWarning",
 			fmt.Sprintf("targetTime %s unreachable at maxNodes=%d — using maxNodes", job.Spec.Objective.TargetTime, maxNodes))
@@ -182,7 +184,7 @@ func (r *DistributedTrainingReconciler) solveCostOnly(
 				"maxCost too low for minimum topology (n=2) — using n=2")
 			nBudget = 2
 		} else {
-			nBudget = binarySearchMaxN(2, maxNodes, bMax, mp, ch)
+			nBudget = maxNodesForBudget(maxNodes, bMax, mp, ch)
 		}
 	}
 	return r.buildTopology(job, nBudget, mp, ch, true), nil
@@ -205,7 +207,7 @@ func (r *DistributedTrainingReconciler) solveBoth(
 	}
 
 	// Step 6: find n_time (intermediate — do not write status yet)
-	nTime := binarySearchMinN(2, maxNodes, tTarget, mp)
+	nTime := minNodesForTime(maxNodes, tTarget, mp)
 	if predT(nTime, mp) > tTarget {
 		r.Recorder.Event(job, corev1.EventTypeWarning, "SolverWarning",
 			fmt.Sprintf("targetTime %s unreachable at maxNodes=%d", job.Spec.Objective.TargetTime, maxNodes))
@@ -231,7 +233,7 @@ func (r *DistributedTrainingReconciler) solveBoth(
 		return r.buildTopology(job, 2, mp, ch, true), nil
 	}
 
-	nBudget := binarySearchMaxN(2, maxNodes, bMax, mp, ch)
+	nBudget := maxNodesForBudget(maxNodes, bMax, mp, ch)
 	r.Recorder.Event(job, corev1.EventTypeWarning, "SolverWarning",
 		fmt.Sprintf("targetTime unreachable within maxCost — using %d nodes (estimated time %s). Increase maxCost or relax targetTime.",
 			nBudget, formatSeconds(predT(nBudget, mp))))
@@ -247,7 +249,23 @@ type modelParams struct {
 	pBaseline float64 // base throughput
 	w         float64 // average Work at n_min
 	tProvAvg  float64 // average provisioning seconds
+	// comm, when set, replaces the Amdahl time prediction (see solver_comm.go).
+	comm *commParams
 }
+
+// scalingModelName is the model predT uses for these parameters.
+func (mp modelParams) scalingModelName() string {
+	if mp.comm != nil {
+		return scalingModelCommunication
+	}
+	return scalingModelAmdahl
+}
+
+const (
+	scalingModelAuto          = "auto"
+	scalingModelAmdahl        = "amdahl"
+	scalingModelCommunication = "communication"
+)
 
 // estimateModel computes alpha, p_baseline, W, and T_provision_avg from history entries.
 func estimateModel(history []trainingv1.DistributedTrainingHistorySpec) modelParams {
@@ -358,6 +376,9 @@ func predP(n int32, mp modelParams) float64 {
 }
 
 func predT(n int32, mp modelParams) float64 {
+	if mp.comm != nil {
+		return mp.comm.predict(float64(n))
+	}
 	p := predP(n, mp)
 	if p <= 0 {
 		return math.MaxFloat64
@@ -381,43 +402,37 @@ func isFlatCost(mp modelParams, ch float64, maxNodes int32) bool {
 }
 
 // ---------------------------------------------------------------------------
-// Binary search helpers
+// Node-count search
 // ---------------------------------------------------------------------------
 
-// binarySearchMinN finds the minimum n in [lo, maxNodes] such that T(n) <= tTarget.
-// T is non-increasing in n. Returns maxNodes if T(maxNodes) > tTarget.
-func binarySearchMinN(lo, maxNodes int32, tTarget float64, mp modelParams) int32 {
-	if predT(maxNodes, mp) > tTarget {
-		return maxNodes
-	}
-	hi := maxNodes
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if predT(mid, mp) <= tTarget {
-			hi = mid
-		} else {
-			lo = mid + 1
+// minSolverNodes is the smallest node count the solver selects (objective mode is
+// pointless on one node).
+const minSolverNodes int32 = 2
+
+// minNodesForTime finds the minimum n in [minSolverNodes, maxNodes] such that
+// T(n) <= tTarget, or maxNodes if no n qualifies. It scans linearly: the Amdahl T(n)
+// is non-increasing, but the communication-aware T(n) need not be (adding a node can
+// cost more AllReduce time than it saves compute), and node counts are small. For a
+// monotone T the result equals the former binary search's.
+func minNodesForTime(maxNodes int32, tTarget float64, mp modelParams) int32 {
+	for n := minSolverNodes; n <= maxNodes; n++ {
+		if predT(n, mp) <= tTarget {
+			return n
 		}
 	}
-	return lo
+	return maxNodes
 }
 
-// binarySearchMaxN finds the maximum n in [lo, maxNodes] such that Cost(n) <= bMax.
-// Cost is strictly increasing. Returns lo if Cost(lo) > bMax.
-func binarySearchMaxN(lo, maxNodes int32, bMax float64, mp modelParams, ch float64) int32 {
-	if predCost(lo, mp, ch) > bMax {
-		return lo
-	}
-	hi := maxNodes
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if predCost(mid, mp, ch) <= bMax {
-			lo = mid
-		} else {
-			hi = mid - 1
+// maxNodesForBudget finds the maximum n in [minSolverNodes, maxNodes] such that
+// Cost(n) <= bMax, or minSolverNodes if even that is over budget. Linear for the same
+// reason as minNodesForTime; equal to a binary search when Cost is increasing.
+func maxNodesForBudget(maxNodes int32, bMax float64, mp modelParams, ch float64) int32 {
+	for n := maxNodes; n > minSolverNodes; n-- {
+		if predCost(n, mp, ch) <= bMax {
+			return n
 		}
 	}
-	return lo
+	return minSolverNodes
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +450,7 @@ func (r *DistributedTrainingReconciler) buildTopology(
 	rt := trainingv1.ResolvedTopology{
 		Nodes:         n,
 		EstimatedTime: formatSeconds(predT(n, mp)),
+		ScalingModel:  mp.scalingModelName(),
 	}
 
 	backend := job.Spec.Backend
@@ -513,6 +529,70 @@ func (r *DistributedTrainingReconciler) loadHistory(
 		specs[i] = item.Spec
 	}
 	return specs, nil
+}
+
+// loadNetworkHistory returns every history entry in the namespace that ran on
+// machineType, across config hashes: the AllReduce fit of the communication-aware
+// model uses all multi-node runs on the same interconnect.
+func (r *DistributedTrainingReconciler) loadNetworkHistory(
+	ctx context.Context,
+	namespace, machineType string,
+) ([]trainingv1.DistributedTrainingHistorySpec, error) {
+	list := &trainingv1.DistributedTrainingHistoryList{}
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	var specs []trainingv1.DistributedTrainingHistorySpec
+	for _, item := range list.Items {
+		if item.Spec.MachineType == machineType {
+			specs = append(specs, item.Spec)
+		}
+	}
+	return specs, nil
+}
+
+// selectScalingModel applies spec.objective.scalingModel: it attaches the
+// communication-aware model to mp when requested (or in auto mode) and the history
+// supports it, and reports the choice as an event. Amdahl stays in place otherwise.
+func (r *DistributedTrainingReconciler) selectScalingModel(
+	ctx context.Context,
+	job *trainingv1.DistributedTraining,
+	history []trainingv1.DistributedTrainingHistorySpec,
+	machineType string,
+	mp *modelParams,
+) {
+	logger := log.FromContext(ctx)
+	mode := job.Spec.Objective.ScalingModel
+	if mode == "" {
+		mode = scalingModelAuto
+	}
+	if mode == scalingModelAmdahl {
+		r.Recorder.Event(job, corev1.EventTypeNormal, "ScalingModel",
+			fmt.Sprintf("amdahl (requested): alpha=%.3f", mp.alpha))
+		return
+	}
+	network, err := r.loadNetworkHistory(ctx, job.Namespace, machineType)
+	var cp *commParams
+	reason := ""
+	if err != nil {
+		reason = "listing history for the network fit: " + err.Error()
+	} else {
+		cp, reason = estimateCommModel(history, network, gradCommDtype(job.Spec.PytorchSpec))
+	}
+	if cp == nil {
+		evType := corev1.EventTypeNormal
+		if mode == scalingModelCommunication {
+			evType = corev1.EventTypeWarning
+		}
+		r.Recorder.Event(job, evType, "ScalingModel",
+			fmt.Sprintf("amdahl (communication-aware model unavailable: %s): alpha=%.3f", reason, mp.alpha))
+		logger.Info("scaling model: amdahl", "reason", reason, "alpha", mp.alpha)
+		return
+	}
+	mp.comm = cp
+	r.Recorder.Event(job, corev1.EventTypeNormal, "ScalingModel", "communication: "+cp.describe())
+	logger.Info("scaling model: communication", "compute", cp.compute, "dataload", cp.dataload,
+		"latency", cp.latency, "invBandwidth", cp.invBandwidth, "serial", cp.serial(2), "networkRuns", cp.networkRuns)
 }
 
 // ---------------------------------------------------------------------------

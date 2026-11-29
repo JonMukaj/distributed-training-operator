@@ -40,6 +40,57 @@ def quantity(v):
     return float(s)
 
 
+DEFAULT_GRAD_COMM_DTYPE = "fp32"
+
+
+def grad_comm_dtype(cr_spec):
+    """--grad_comm_dtype from the CR's command override, like gradCommDtype() in history.go."""
+    cmd = ((cr_spec or {}).get("pytorchSpec") or {}).get("command") or []
+    for i, arg in enumerate(cmd):
+        arg = str(arg)
+        if arg.startswith("--grad_comm_dtype="):
+            return arg.split("=", 1)[1].strip().lower()
+        if arg == "--grad_comm_dtype" and i + 1 < len(cmd):
+            return str(cmd[i + 1]).strip().lower()
+    return DEFAULT_GRAD_COMM_DTYPE
+
+
+def config_hash(cr_spec):
+    """Port of computeConfigHash() in operator/internal/controller/history.go (PyTorch backend)."""
+    import hashlib
+    s = cr_spec or {}
+    backend = s.get("backend") or "pytorch"
+    if backend != "pytorch":
+        raise ValueError(f"config_hash: only the pytorch backend is ported, got {backend!r}")
+    model, data, tr = s.get("model") or {}, s.get("dataset") or {}, s.get("training") or {}
+    parts = [backend, (s.get("hardware") or {}).get("machineType", ""), model.get("name", ""),
+             data.get("name", ""), data.get("split", ""), str(int(tr.get("batchSize") or 0)),
+             str(int(tr.get("gradAccumulationSteps") or 0)), str(int(tr.get("epochs") or 0)),
+             str(tr.get("validationSplit") or "")]
+    dt = grad_comm_dtype(s)
+    if dt != DEFAULT_GRAD_COMM_DTYPE:
+        parts.append("gradCommDtype=" + dt)
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:63]
+
+
+def run_hash(run_dir, spec):
+    """The config hash a run belongs to. Archives of non-fp32 gradient runs written before the
+    operator hashed the gradient dtype carry the fp32 series' hash; re-key those from cr.yaml so
+    they form their own series offline too. Every other run keeps the hash it recorded."""
+    recorded = spec.get("configHash", "")
+    cr_path = Path(run_dir) / "cr.yaml"
+    if not cr_path.exists():
+        return recorded
+    cr_spec = (yaml.safe_load(cr_path.read_text()) or {}).get("spec") or {}
+    if grad_comm_dtype(cr_spec) == DEFAULT_GRAD_COMM_DTYPE:
+        return recorded
+    fixed = config_hash(cr_spec)
+    if fixed != recorded:
+        print(f"[note] {Path(run_dir).name}: grad_comm_dtype={grad_comm_dtype(cr_spec)}, re-keyed from config "
+              f"hash {recorded[:12]} (shared with the fp32 series) to {fixed[:12]}", file=sys.stderr)
+    return fixed
+
+
 def duration_seconds(s):
     mult = {"h": 3600, "m": 60, "s": 1}
     parts = re.findall(r"(\d+(?:\.\d+)?)([hms])", s)
@@ -152,6 +203,11 @@ def history_name(path):
     return (items[-1].get("metadata") or {}).get("name", "") if items else ""
 
 
+def _json(path):
+    import json
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def load(results, only):
     entries = []
     for hf in sorted(Path(results).glob("*/history.yaml")):
@@ -159,13 +215,223 @@ def load(results, only):
         if run.endswith("-warmup") or (only and run not in only):
             continue
         s = history_spec(hf)
+        cr_path = hf.parent / "cr.yaml"
+        cr_spec = ((yaml.safe_load(cr_path.read_text()) or {}).get("spec") or {}) if cr_path.exists() else {}
+        prof = _json(hf.parent / "transfer_profile.json")
         entries.append({
-            "run": run, "hash": s["configHash"], "nodes": int(s["nodes"]),
+            "run": run, "hash": run_hash(hf.parent, s), "nodes": int(s["nodes"]),
             "P": quantity(s["throughput"]), "W": quantity(s["totalWork"]),
             "T": quantity(s["trainingSeconds"]), "prov": quantity(s["provisioningSeconds"]),
             "machine": s.get("machineType", ""),
+            # inputs of the communication-aware model (CommModel); absent on uninstrumented runs
+            "inner": _json(hf.parent / "all_results.json").get("train_runtime"),
+            "prof": prof, "dtype": grad_comm_dtype(cr_spec),
+            # the series this run belongs to once the gradient dtype is ignored (E3 -> E1, E4 -> E2)
+            "base": config_hash({**cr_spec, "pytorchSpec": {}}) if cr_spec else s.get("configHash", ""),
         })
     return entries
+
+
+# ---------------------------------------------------------------------------
+# Communication-aware model (offline prototype; not in the operator)
+#
+#   wall(n)  = serial(n) + steps(n) * step(n)
+#   steps(n) = W / (per-node samples per optimizer step * n)
+#   step(n)  = c + d + ar(n)          c = compute, d = data loading, per step and node
+#   ar(n)    = 2(n-1) * L + 2(n-1)/n * S / B     (alpha-beta cost of a ring AllReduce; 0 at n = 1)
+#
+# S is the gradient volume on the wire (halved for a bf16 exchange). L (latency per ring hop,
+# summed over the buckets of one step) and 1/B are fitted by least squares on the measured
+# AllReduce time per step of multi-node runs; with one multi-node count only B is fitted (L = 0).
+# c and d are the measured per-step means; serial = wall - train_runtime (model load, eval, save).
+# Every parameter comes from the transfer profiles the operator already collects.
+# ---------------------------------------------------------------------------
+WIRE_FACTOR = {"fp32": 1.0, "bf16": 0.5}
+
+
+def _instrumented(e):
+    p = e.get("prof") or {}
+    return bool(p.get("num_steps")) and e.get("inner") is not None
+
+
+def _ar_per_step(e):
+    p = e["prof"]
+    return p["total_allreduce_s"] / p["num_steps"]
+
+
+def _x(n, grad_bytes):
+    """Regressors of ar(n): (ring hops, ring wire bytes in GB)."""
+    return 2 * (n - 1), 2 * (n - 1) / n * grad_bytes / 1e9
+
+
+class CommModel:
+    def __init__(self, entries, net_entries=None):
+        """entries: runs of the series (compute, data load, serial, work); net_entries: multi-node runs used
+        for the network fit (default: the multi-node runs among entries)."""
+        es = [e for e in entries if _instrumented(e)]
+        if not es:
+            raise ValueError("no instrumented runs to fit on")
+        avg = lambda xs: sum(xs) / len(xs)
+        self.c = avg([e["prof"]["avg_compute_s"] for e in es])
+        self.d = avg([e["prof"]["avg_dataload_s"] for e in es])
+        p0 = es[0]["prof"]
+        self.per_node = p0["batch_size"] * p0["gradient_accumulation_steps"]
+        self.grad_bytes = p0["grad_size_bytes"]
+        self.w = avg([e["W"] for e in es])
+        ser = lambda xs: [e["T"] - e["inner"] for e in xs]
+        multi = [e for e in es if e["nodes"] > 1]
+        single = [e for e in es if e["nodes"] == 1]
+        self.serial_multi = avg(ser(multi)) if multi else None
+        self.serial_single = avg(ser(single)) if single else None
+        net = [e for e in (net_entries if net_entries is not None else multi) if _instrumented(e) and e["nodes"] > 1]
+        self.fit_network(net)
+
+    def fit_network(self, net):
+        self.net_runs = sorted({e["run"] for e in net})
+        rows = [(*_x(e["nodes"], e["prof"]["grad_size_bytes"] * WIRE_FACTOR.get(e["dtype"], 1.0)),
+                 _ar_per_step(e)) for e in net]
+        self.L, self.inv_b = 0.0, None
+        if not rows:
+            return
+        if len({r[0] for r in rows}) >= 2:              # two parameters need two distinct node counts
+            sxx = sum(a * a for a, _, _ in rows); syy = sum(b * b for _, b, _ in rows)
+            sxy = sum(a * b for a, b, _ in rows)
+            sxt = sum(a * t for a, _, t in rows); syt = sum(b * t for _, b, t in rows)
+            det = sxx * syy - sxy * sxy
+            if det > 0:
+                L = (syy * sxt - sxy * syt) / det
+                ib = (sxx * syt - sxy * sxt) / det
+                if L >= 0 and ib > 0:
+                    self.L, self.inv_b = L, ib
+                    return
+        # one node count (or a degenerate fit): bandwidth only, through the origin
+        self.inv_b = sum(b * t for _, b, t in rows) / sum(b * b for _, b, _ in rows)
+
+    @property
+    def bandwidth_mbs(self):
+        return 1e3 / self.inv_b if self.inv_b else float("nan")
+
+    def ar(self, n, dtype="fp32"):
+        if n <= 1:
+            return 0.0
+        if self.inv_b is None:
+            raise ValueError("no multi-node run to fit the network on")
+        hops, gb = _x(n, self.grad_bytes * WIRE_FACTOR.get(dtype, 1.0))
+        return hops * self.L + gb * self.inv_b
+
+    def step(self, n, dtype="fp32"):
+        return self.c + self.d + self.ar(n, dtype)
+
+    def inner(self, n, dtype="fp32"):
+        return self.w / (self.per_node * n) * self.step(n, dtype)
+
+    def serial(self, n):
+        if n == 1 and self.serial_single is not None:
+            return self.serial_single
+        if n > 1 and self.serial_multi is not None:
+            return self.serial_multi
+        return self.serial_single if self.serial_single is not None else self.serial_multi
+
+    def t(self, n, dtype="fp32"):
+        return self.serial(n) + self.inner(n, dtype)
+
+    def describe(self):
+        s = lambda v: "-" if v is None else f"{v:.0f}s"
+        return (f"c={self.c:.2f}s d={self.d:.3f}s L={self.L * 1e3:.0f}ms/hop B={self.bandwidth_mbs:.0f}MB/s "
+                f"serial(1)={s(self.serial_single)} serial(>1)={s(self.serial_multi)}")
+
+
+def _ape(pred, act):
+    return abs(pred - act) / act * 100
+
+
+def loo(es):
+    """Hold out each node count, fit both models on the rest, predict the held-out wall-clock training time
+    (what the solver compares with targetTime). The communication-aware model also predicts the inner loop."""
+    avg = lambda xs: sum(xs) / len(xs)
+    ns = sorted({e["nodes"] for e in es})
+    print(f"{'n':>3} {'measured':>9} | {'Amdahl':>8} {'alpha':>7} {'APE':>6} | {'comm':>8} {'APE':>6} | "
+          f"{'inner':>8} {'pred':>8} {'APE':>6} | comm fit")
+    amd, com, inn = [], [], []
+    for n in ns:
+        held = [e for e in es if e["nodes"] == n]
+        rest = [e for e in es if e["nodes"] != n]
+        act = avg([e["T"] for e in held])
+        line = f"{n:>3} {fmt(act):>9} | "
+        if len({e["nodes"] for e in rest}) >= 2:
+            m = Model(rest)
+            amd.append(_ape(m.t(n), act))
+            line += f"{fmt(m.t(n)):>8} {m.alpha:>7.3f} {amd[-1]:>5.1f}% | "
+        else:
+            line += f"{'-':>8} {'-':>7} {'-':>6} | "
+        try:
+            cm = CommModel(rest)
+            pred = cm.t(n)
+            com.append(_ape(pred, act))
+            act_in = [e["inner"] for e in held if e.get("inner")]
+            if act_in:
+                ai = avg(act_in)
+                inn.append(_ape(cm.inner(n), ai))
+                tail = f"{fmt(ai):>8} {fmt(cm.inner(n)):>8} {inn[-1]:>5.1f}%"
+            else:
+                tail = f"{'-':>8} {'-':>8} {'-':>6}"
+            line += f"{fmt(pred):>8} {com[-1]:>5.1f}% | {tail} | {cm.describe()}"
+        except (ValueError, ZeroDivisionError) as err:
+            line += f"{'-':>8} {'-':>6} | {'-':>8} {'-':>8} {'-':>6} | {err}"
+        print(line)
+    mape = lambda xs: f"{avg(xs):.1f}% over {len(xs)}" if xs else "-"
+    print(f"MAPE wall clock: Amdahl {mape(amd)} | comm-aware {mape(com)};  inner loop (comm-aware) {mape(inn)}")
+    print("note: a held-out n=1 has no 1-node run in its fit, so the comm-aware model uses the multi-node serial "
+          "time there (NCCL start-up included) and overestimates it.")
+
+
+def predict_from_others(entries, run):
+    """Predict one archived run from the other archives, without using any of its own measurements:
+    compute, data loading and serial time from the fp32 runs of its series (same model, data and batch),
+    the network (L, B) from every other multi-node fp32 run on the same machine type. Returns a dict, or
+    raises ValueError when there is nothing to fit on."""
+    tgt = [e for e in entries if e["run"] == run]
+    if not tgt:
+        raise ValueError(f"no archived run {run!r}")
+    t = tgt[0]
+    series = [e for e in entries if e["base"] == t["base"] and e["dtype"] == "fp32" and e["run"] != run]
+    net = [e for e in entries if e["dtype"] == "fp32" and e["nodes"] > 1 and e["run"] != run
+           and e["machine"] == t["machine"]]
+    if not series:
+        raise ValueError(f"no fp32 run of {run}'s series to take compute and data-loading time from")
+    cm = CommModel(series, net_entries=net)
+    n, dt = t["nodes"], t["dtype"]
+    r = {"run": run, "n": n, "dtype": dt, "model": cm, "series_runs": sorted(e["run"] for e in series),
+         "pred_wall": cm.t(n, dt), "wall": t["T"], "pred_inner": cm.inner(n, dt), "inner": t.get("inner"),
+         "pred_ar": cm.ar(n, dt), "ar": _ar_per_step(t) if _instrumented(t) else None,
+         "pred_step": cm.step(n, dt), "step": (t["prof"] or {}).get("avg_step_s")}
+    m = Model(series)
+    r["amdahl_wall"], r["amdahl_alpha"] = m.t(n), m.alpha
+    return r
+
+
+def predict_run(entries, run):
+    """CLI wrapper of predict_from_others (e.g. e3-n2 from E1, e2-n2 from e2-n1 plus the E1 network fit)."""
+    try:
+        r = predict_from_others(entries, run)
+    except ValueError as err:
+        sys.exit(f"--predict: {err}")
+    cm, n = r["model"], r["n"]
+    print(f"predict {run}: n={n}, gradient exchange {r['dtype']}")
+    print(f"  series runs (compute, data load, serial): {r['series_runs']}")
+    print(f"  network runs (L, B):                      {cm.net_runs}")
+    print(f"  fit: {cm.describe()}")
+    if r["ar"] is not None:
+        print(f"  AllReduce per step: predicted {r['pred_ar']:.2f}s, measured {r['ar']:.2f}s "
+              f"({_ape(r['pred_ar'], r['ar']) if n > 1 else 0:.1f}%)")
+        print(f"  step time:          predicted {r['pred_step']:.2f}s, measured {r['step']:.2f}s "
+              f"({_ape(r['pred_step'], r['step']):.1f}%)")
+        print(f"  inner loop:         predicted {fmt(r['pred_inner'])}, measured {fmt(r['inner'])} "
+              f"({_ape(r['pred_inner'], r['inner']):.1f}%)")
+    print(f"  wall clock:         predicted {fmt(r['pred_wall'])}, measured {fmt(r['wall'])} "
+          f"({_ape(r['pred_wall'], r['wall']):.1f}%)")
+    print(f"  Amdahl (operator, sees only the fp32 series, alpha={r['amdahl_alpha']:.3f}): predicted "
+          f"{fmt(r['amdahl_wall'])} ({_ape(r['amdahl_wall'], r['wall']):.1f}%)")
 
 
 def main():
@@ -177,10 +443,17 @@ def main():
     ap.add_argument("--target", help="targetTime to evaluate, e.g. 12m")
     ap.add_argument("--max-nodes", type=int, default=10, help="maxNodes of the objective CRs (E-series plan: 10)")
     ap.add_argument("--cost", type=float, default=1.00, help="USD per node-hour (n3-L40x1 = 1.00)")
-    ap.add_argument("--loo", action="store_true", help="leave-one-node-count-out prediction error")
+    ap.add_argument("--loo", action="store_true",
+                    help="leave-one-node-count-out prediction error, Amdahl (operator) vs communication-aware model")
+    ap.add_argument("--predict", metavar="RUN",
+                    help="predict one archived run from the others: its fp32 series (same model, data and batch) "
+                         "for compute, data loading and serial time; every other multi-node fp32 run for the network")
     a = ap.parse_args()
 
     entries = load(a.results, a.only)
+    if a.predict:
+        predict_run(entries, a.predict)
+        return
     hashes = {}
     for e in entries:
         hashes.setdefault(e["hash"], []).append(e)
@@ -199,24 +472,7 @@ def main():
         sys.exit("need history at two or more distinct node counts")
 
     if a.loo:
-        measured = {}
-        for e in es:
-            measured.setdefault(e["nodes"], []).append(e["T"])
-        print(f"{'held-out n':>10} {'fit on':>10} {'alpha':>8} {'predicted':>10} {'measured':>10} {'APE':>7}")
-        apes = []
-        for n in sorted(measured):
-            rest = [e for e in es if e["nodes"] != n]
-            if len({e["nodes"] for e in rest}) < 2:
-                continue
-            m = Model(rest)
-            act = sum(measured[n]) / len(measured[n])
-            ape = abs(m.t(n) - act) / act * 100
-            apes.append(ape)
-            print(f"{n:>10} {str(m.ns):>10} {m.alpha:>8.3f} {fmt(m.t(n)):>10} {fmt(act):>10} {ape:>6.1f}%")
-        if apes:
-            print(f"MAPE over {len(apes)} held-out node counts: {sum(apes) / len(apes):.1f}%")
-        else:
-            print("leave-one-out needs history at three or more distinct node counts")
+        loo(es)
         return
 
     m = Model(es)

@@ -7,8 +7,8 @@ measurement is taken on Hyperstack (one provider, one region, one GPU flavor). T
 GKE campaign in `example/experiments.md` is cited as prior validation of the GKE provider
 only; it is not part of the evaluation and is not re-run.
 
-All commands run from `operator/` with `KUBECONFIG` pointing at the cluster. Project state and
-scope decisions: `PROJECT.md`.
+All commands run from `operator/` with `KUBECONFIG` pointing at the cluster. Project state, results and
+scope decisions: [docs/PROJECT.md](docs/PROJECT.md). Dashboard panels and figures: [docs/METRICS.md](docs/METRICS.md).
 
 ---
 
@@ -25,13 +25,13 @@ kubectl get distributedtraininghistories -A              # know what the solver 
 
 | Check | Command | Expect |
 |---|---|---|
-| Operator image is the one you think | `kubectl -n distributed-training-system get deploy distributed-training-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}'` | ≥ `v3.5.0` (α search no longer capped at 1; plus v3.4.0's cleanup/teardown/GPU-gate fixes) |
-| Training image in the sample file matches what is pushed | `grep -c 'gpu-fine-tuner-hf:v2.6.0' config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml` | 17 (one per CR, the commented block and the header); v2.6.0 = compute fraction excludes AllReduce, on top of v2.5.0's CUDA-event AllReduce timer + probe (v2.3/v2.4 under-report AllReduce on NCCL), on top of the split layers and DataLoader-timed profiler (needed for grad-accum runs) |
-| Inter-node bandwidth known | `make netprobe` (base workers) or `make netprobe NODE_GROUP=dj-e1-n2` while a 2-node job's nodes exist | a Gbit/s figure for the thesis; ~3 Gbit/s was inferred from AllReduce step times |
+| Operator image is the one you think | `kubectl -n distributed-training-system get deploy distributed-training-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}'` | ≥ `v3.6.0` (config hash includes `--grad_comm_dtype`, so bf16 runs get their own history series; plus v3.5.0's uncapped α search and v3.4.0's cleanup/teardown/GPU-gate fixes) |
+| Training images in the sample file are pushed | `grep -oh 'gpu-fine-tuner-hf:v[0-9.]*' config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml \| sort \| uniq -c` | v2.6.0 for E1 (complete) and `lora-cal`; v2.8.0 for every other CR: E2, the objective runs, the repeat, E3 and `dbc-n1` (adds NFS server counters, `measured_samples`, `--dataload_delay_ms`; same timers as v2.6.0, so the archived v2.6.0 `e2-n1` stays comparable). Each tag must exist on Docker Hub before its CRs run |
+| Inter-node bandwidth known | `make netprobe` (base workers) or `make netprobe NODE_GROUP=dj-e1-n2` while a 2-node job's nodes exist | 6-8 Gbit/s on CPU workers, 5.6-6.3 Gbit/s on a GPU group so far (`docs/PROJECT.md` finding 11) |
 | Storage | `kubectl get pv,pvc` | `distributed-training-output-pv` **Bound**, CSI driver `nfs.csi.k8s.io`; NFS server pod Running |
 | Monitoring | `kubectl -n monitoring get pods` | prometheus, grafana, kube-state-metrics, pushgateway Running (no node-exporter — disabled on Hyperstack) |
 | Prometheus sees the operator | `kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090 &` → http://localhost:9090/targets | `distributed-training-operator` target **UP** |
-| Costs ConfigMap | `kubectl -n distributed-training-system get cm machine-costs -o jsonpath='{.data}'` | `n3-L40x1: 1.00`, `n3-A100x1: 1.35` |
+| Costs ConfigMap | `kubectl -n distributed-training-system get cm machine-costs -o jsonpath='{.data}'` | `n3-A100x1-spot: 1.08`, `n3-A100x1: 1.35`, `n3-L40x1: 1.00` |
 | No leftovers in Hyperstack | console → cluster → **Node groups** | only `default` |
 
 **History hygiene.** The solver fits α from every history entry with the same config
@@ -43,8 +43,22 @@ calibration series: `kubectl delete distributedtraininghistories --all`.
 would be created from `results/*/history.yaml`; without `DRY=1` it creates the entries. Run it after
 `make hs-deploy` (the CRDs must exist). It restores the newest entry of every archive, skips
 `*-warmup` runs and duplicate archives, refuses a config-hash group whose runs did different work,
-and can be repeated safely. `ONLY="e2-n1 e2-n10"` and `EXCLUDE="…"` pick runs. Needed when objective
-runs follow E-series runs across a cluster rebuild; not needed otherwise.
+and can be repeated safely. Needed when objective runs follow E-series runs across a cluster rebuild;
+not needed otherwise.
+
+**Choosing runs for restore.** `ONLY` restores only the listed runs, and `EXCLUDE` skips the listed runs.
+Both take exact `results/` folder names separated by spaces, with no patterns. Nothing on the cluster is deleted.
+
+```sh
+make restore-history DRY=1 ONLY="e1-n1 e1-n2"                              # preview: only the E1 pair
+make restore-history DRY=1 EXCLUDE="e3-n2 e4-n2"                          # preview: everything except the bf16 runs
+```
+
+The bf16 runs (E3, E4) get their own config hash from operator v3.6.0 on: the hash includes `--grad_comm_dtype`
+when it is not fp32 (fp32 hashes are unchanged). Their archives from before that version still carry the fp32
+series' hash; `restore_history.py`, `solver_whatif.py` and `analyze.py` re-key them from `cr.yaml`, so a restore
+creates them under the corrected hash. On a cluster still running an older operator, delete the `djh-e3-*` and
+`djh-e4-*` entries before any objective run: there they sit in the E1 and E2 series.
 
 ---
 
@@ -54,12 +68,14 @@ runs follow E-series runs across a cluster rebuild; not needed otherwise.
 |---|---|---|---|---|---|
 | `lora-cal` | 5 | smol_llama-101M LoRA, medical flashcards | 1, then 2 (edit `nodes`, `metadata.name`, `nodePoolName`) | solver calibration points | ~3 min / ~2 min |
 | objective block (commented in the file) | 5 | same | solver picks | pilot: solver on the small model | ~3 min |
-| `e1-n1` `e1-n2` `e1-n5` `e1-n7` `e1-n10` | 6 | Pythia-410M **full** FT, synthetic 40k samples, grad-accum 64 | 1 / 2 / 5 / 7 / 10 | AllReduce overhead in isolation | ~18 / ~15 / shorter each step up / … min |
-| `e2-n1` `e2-n2` `e2-n5` `e2-n7` `e2-n10` | 6 | Pythia-410M full FT, WikiText-103 (NFS), 40k packed 512-token blocks (same token count as E1), grad-accum 64 | 1 / 2 / 5 / 7 / 10 | AllReduce + NFS data loading; `e2-n10` is the naive baseline | similar; first run also tokenises |
+| `e1-n1` `e1-n2` `e1-n5` `e1-n7` `e1-n10` | 6 | Pythia-410M **full** FT, synthetic 35,840 samples, micro-batch 16 × accum 16 | 1 / 2 / 5 / 7 / 10 | AllReduce overhead in isolation (**complete**, archived as `e1-n*-b16`) | measured inner loop 7.3 / 7.3 / 4.1 / 3.3 / 2.9 min |
+| `e2-n1` `e2-n2` `e2-n5` `e2-n7` `e2-n10` | 6 | Pythia-410M full FT, WikiText-103 (NFS), 35,840 packed 512-token blocks (same token count as E1), micro-batch 16 × accum 16 | 1 / 2 / 5 / 7 / 10 | AllReduce + NFS data loading; `e2-n10` is the naive baseline | similar to E1; first run also tokenises |
 | `obj-e2-2pt` | 5 | E2 workload, `objective.targetTime`, no topology | solver picks from 2..10 (no pick assumed) | solver accuracy from a **two-point** fit on n = 1 and 10; picks a node count it never measured | ~15 min |
 | `obj-e2-tight` | 5 | same | solver picks (expect 10) | five-point fit, tight target: solver agrees with the naive maximum | ~9 min |
 | `obj-e2-mid` | 5 | same | solver picks (an unmeasured count between measured ones) | five-point fit, intermediate target: topology selection and **cost saving vs naive** (`e2-n10`) | ~11 min |
-| `e2-n2-rep` | 5/6 | identical to `e2-n2` | 2 | run-to-run variance (noise floor for every comparison) | ~15 min |
+| `e2-n2-rep` | 5/6 | identical to `e2-n2` | 2 | run-to-run variance (noise floor for every comparison); also replaces `e2-n2`'s cold-cache wall clock in the E2 history | ~15 min |
+| `e3-n2` `e3-n5` `e3-n7` `e3-n10` | 6 (RQ3) | E1 workload, gradients exchanged in bf16 (`--grad_comm_dtype=bf16`, image v2.8.0) | 2 / 5 / 7 / 10 | intervention, and a held-out test of the communication-aware model (same run with the gradient volume halved). `e3-n2` done (on v2.7.0, same torch/NCCL) | ~6 min |
+| `dbc-n1` | 4/6 | 1 node, synthetic, 400 ms injected per micro-batch, no DataLoader workers (image v2.8.0) | 1 | data-bound **control**: the profile must report ~6.4 s data load per step and the operator must classify the run `data-bound` (validated locally, `script/LOCAL_TESTING.md` §2e) | ~5 min |
 
 The four rows above (three objective runs and the repeat) use the E2 workload on purpose: its config hash is the one the E2
 history entries carry, so the objective CRs read real history instead of a synthetic
@@ -71,26 +87,57 @@ No separate naive run is needed; the cost saving is the objective run's actual c
 selection space.
 **Before the first 10-node run,** check the account's GPU stock in the Hyperstack console:
 the docs describe stock as a shared regional pool and do not state an account quota.
-**Why gradient accumulation 64 (2026-11-05).** Without it, every 4-sample micro-batch
-triggered a 1.6 GB AllReduce; on this ~3 Gbit/s interconnect that made 4 nodes **45× slower
-per step** than 1 (5.9 s vs 0.13 s; η ≈ 0.02, α ≈ 14) and each multi-node run 4–6 h. One
-finding, repeated. With 64 micro-batches per optimizer step the per-node compute (~7 s)
-is of the same order as the AllReduce (~4 s at 2 nodes, ~6 s at 4), so η varies with n and
-data source and the solver/classifier have something to discriminate. Optimizer steps per
-run: 156 / 78 / 39 at 1 / 2 / 4 nodes (LR warm-up is `--warmup_ratio=0.1`). Entries recorded
-before this change (accum 1, `find_unused_parameters` on) are a different series: delete
-their history before fitting.
+**Why gradient accumulation.** With accumulation 1 every micro-batch triggers a 1.6 GB AllReduce and 4 nodes
+were 45× slower per step than 1 (`docs/PROJECT.md` finding 2). Accumulation 16 at micro-batch 16 (§1b) gives 256
+samples per node per optimizer step. The work size, 35,840 samples, is a multiple of 256 × n for n = 1, 2, 5, 7
+and 10, so no step is partial (LR warm-up is `--warmup_ratio=0.1`). History entries recorded with accumulation 1,
+micro-batch 4 or 40,000 samples are different series: never mix them into a fit.
 
 Order (the position of the objective runs matters: it fixes what history each one sees):
 
-1. `lora-cal` ×2 → the commented lora objective block (pilot).
-2. `e1-n1` (warm-up) → `e1-n1` → `e1-n2` → `e1-n5` → `e1-n7` → `e1-n10`.
+1. `lora-cal` ×2 → the commented lora objective block (pilot). *Done.*
+2. `e1-n1` (warm-up) → `e1-n1` → `e1-n2` → `e1-n5` → `e1-n7` → `e1-n10`. *Done.*
 3. `e2-n1` (warm-up) → `e2-n1` → `e2-n10` (naive baseline, and the largest point of the history).
 4. `obj-e2-2pt`: history holds n=1 and n=10 only, so it is a two-point, held-out prediction.
 5. `e2-n2`. Now history has n = 1, 2, 10.
 6. `e2-n5` → `e2-n7`. History now has all five node counts.
 7. `obj-e2-tight` → `obj-e2-mid` (five-point fit).
 8. `e2-n2-rep` last, so it cannot change the fit the solver runs used.
+
+**Resuming on a new cluster (state 2026-11-27).** Archived: E1 complete (`e1-n*-b16`), `e2-n1`, `e2-n2`
+(cold cache, see `results/e2-n2/notes.txt`), `e3-n2`, `e4-n2`. `e2-n5` never got past provisioning (spot nodes
+without a GPU). To keep the objective runs' history exactly as planned:
+
+1. Deploy operator ≥ v3.6.0; confirm training image v2.8.0 is pushed (every remaining CR uses it).
+2. Warm-up: one `e2-n1` run archived as `e2-n1-warmup2` (downloads the model and builds the WikiText cache on
+   the new NFS disk), then delete its history entry.
+3. `make restore-history ONLY="e2-n1 e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16"`: the E2 history then
+   holds n=1 only, as in step 3 above; the E1 history (its own config hash) holds all five points.
+   Then run `obj-e1-smoke` (§1c): the first live run of operator v3.6.0 and of the communication model, before
+   any paid E2 run. Archive it; its history entry lands in the E1 series and is harmless there.
+4. Continue at step 3 of the order: `e2-n10` → `obj-e2-2pt` → `e2-n2` (rerun; first rename the archived
+   `results/e2-n2` to `e2-n2-cold` so the two are not averaged) → `e2-n5` → `e2-n7` → `obj-e2-tight` →
+   `obj-e2-mid` → `e2-n2-rep`.
+5. Then, in any order (separate config hashes from v3.6.0 on): `dbc-n1`, `e3-n5`, `e3-n7`, `e3-n10`, `e1-n1-rep`,
+   `e1-n10-rep`. After `e2-n2-rep`, with nothing else running: `man-e2-n2` (§1c; manual, writes no history).
+
+**E4 dropped (2026-11-27).** E2's data loading is 1-2 % of a step, so a bf16 E2 series would repeat E3. The
+archived `e4-n2` stays in `results/` as a single confirmation on real data; no E4 CR remains in the sample file.
+
+**Prediction recorded before the E3 runs (2026-11-27).** The communication-aware model fitted on the five E1
+runs only (`script/solver_whatif.py`, CommModel; L = 290 ms per ring hop and step, B = 802 MB/s) predicts for
+bf16 gradients, inner loop:
+
+| n | fp32 (E1 fit) | bf16 predicted | predicted speedup | AllReduce share fp32 → bf16 |
+|---|---|---|---|---|
+| 2 | 6m35s | 5m24s | 1.22x | 0.46 → 0.34 (measured `e3-n2`: 1.26x, 0.52 → 0.38) |
+| 5 | 4m01s | 3m16s | 1.23x | 0.65 → 0.56 |
+| 7 | 3m20s | 2m45s | 1.21x | 0.70 → 0.63 |
+| 10 | 2m47s | 2m21s | 1.18x | 0.74 → 0.70 |
+
+The claim under test: halving the bytes shrinks only the bandwidth term, not the per-hop latency term, so the
+bf16 gain stays near 1.2x instead of growing with n. A gain that grows clearly with n (say above 1.4x at 10
+nodes) would contradict the latency term.
 
 Before steps 4 and 7 set each `targetTime` from the measured history, not from the
 provisional value in the file:
@@ -106,6 +153,13 @@ solver would pick for that target. It mirrors the operator's estimator, so what 
 what the operator will decide. The target that matters is the one you commit before the run:
 write it, the predicted time and the predicted cost into your notes first, then apply the CR.
 
+**A cluster rebuild empties the cache.** The HF cache and the tokenised dataset live on the NFS disk, which
+`terraform destroy` deletes. On every new cluster, run the warm-up again for each series before its first
+measured run. `e2-n2` (2026-11-26) skipped this: it built the WikiText cache inside its own training window,
+which added ~135 s of start-up to its wall clock. The signature in `transfer_profile.json`: a cache-building
+WikiText run reads ~0.8 MB from NFS (the data it just wrote is still in the page cache); a run on a warm cache
+reads ~19 MB.
+
 **Why a warm-up per series:** the first run of a new model/dataset downloads weights into
 `/mnt/output/hf-cache` and (E2) tokenises WikiText-103 into the PVC cache; its training
 time is not comparable. Archive it anyway, named `*-warmup`, then **delete its history
@@ -114,9 +168,84 @@ records every successful run, and a warm-up entry at n=1 would be averaged into 
 the solver fits. `solver_whatif.py` already skips `*-warmup` directories, so offline and
 on-cluster fits stay identical.
 
-**Fixed work.** Every run of a series processes the same 40k samples (`--synthetic_samples`
-/ `--max_train_samples`). If the first E1 run's loop is far from 20 min, change that number
-identically in all six E documents before continuing — never mid-series.
+**Fixed work.** Every run of a series processes the same 35,840 samples (the synthetic pool is
+`--synthetic_samples=50000`; the cap is `--max_train_samples=35840`). Never change it mid-series.
+
+---
+
+## 1b. Why micro-batch 16 (decision of 2026-11-24)
+
+**Setting:** micro-batch 16 with gradient accumulation 16, giving 256 samples per node per optimizer
+step, the same effective batch and step counts as the earlier batch-4 setting (4 × 64). Every E1, E2,
+E3, E4 and objective CR uses it. The earlier batch-4 archives are kept separately as a sensitivity
+series, and they never share a config hash with the batch-16 runs.
+
+**Measured on one node (A100 80 GB, single runs, no exchange):**
+
+| Micro-batch × accumulation | Step time | Samples per second | Estimated utilization (MFU) | Peak memory |
+|---|---|---|---|---|
+| 4 × 64 | 4.29 s | 59.5 | about 24% | not recorded |
+| 16 × 16 | 3.14 s | 81.4 | about 33% | not recorded |
+| 64 × 4 | 2.75 s | 92.8 | about 37% | about 64 GB |
+
+Eval loss was the same within noise at all three settings. MFU is estimated from throughput, not
+measured. The tensor-core reading from batch 64 comes from a partial monitoring window (see below).
+
+**Why 16 and not 64:**
+- **Realistic setting:** a micro-batch of 16 is within the range common for a model of this size.
+  Batch 64 pushes the GPU much harder than most training setups would, so it is less representative.
+- **Diminishing returns:** most of the speed gain comes between 4 and 16 (about 27% less time per step).
+  Going from 16 to 64 gains about 12% more, and the efficiency at two nodes would move little.
+- **Memory headroom:** batch 64 peaked at about 64 GB of 80 GB, and a larger micro-batch ran out of
+  memory. Batch 16 leaves a wide margin, so the runs are less likely to fail on another node or
+  driver.
+- **Same scaling question:** the study asks how the gradient exchange limits scaling. The effective batch
+  of 256 is unchanged, so the step counts and the number of exchanges per sample do not change. Only
+  the compute per step changes, and 16 is the more conservative and realistic setting for it.
+
+**Caveats:**
+- The batch-64 result is a single 1-node run, so it shows the trend, not a variance estimate.
+- The batch-64 GPU utilization figures cover only part of that run's training window, because the
+  monitor was not yet scraping the exporter for the whole run. Do not quote its averages.
+- The out-of-memory failure at a larger micro-batch has not been traced to its configuration. Confirm
+  which setting failed before stating a memory ceiling.
+- Batch 64 can be rerun later as a sensitivity point if a reviewer asks about GPU utilization.
+
+---
+
+## 1c. Runs added 2026-11-29 after the thesis-standard review
+
+Four cheap additions (`docs/THESIS_STANDARD.md` §3; about $4 of GPU time in total). They close the gaps an
+examiner used to the reference thesis will raise first: single runs per node count, no live test of operator
+v3.6.0 before the paid campaign, and no external point of comparison on Hyperstack.
+
+| Label | Chapter | Workload | Nodes | Purpose | When |
+|---|---|---|---|---|---|
+| `obj-e1-smoke` | 5 | E1 workload (synthetic, fp32, image v2.6.0 or v2.8.0), `objective.targetTime`, `maxNodes: 10`, no topology | solver picks (target chosen so it picks 2) | first live run of operator v3.6.0 and of `scalingModel: auto` on history with per-step fields; a sixth live prediction (5.2); an `e1-n2` repeat | right after the E1 history is restored, **before** `e2-n10` |
+| `e1-n1-rep` | 6 | identical to `e1-n1` | 1 | repeat of the baseline every E1 speedup divides by; min/max for every E1 number | any time after the E2 objective runs |
+| `e1-n10-rep` | 6 | identical to `e1-n10` | 10 | repeat of the other end of the fit (the bandwidth drop at 10 nodes is a single observation) | same |
+| `man-e2-n2` | 5 | E2 workload at 2 nodes **without the operator**: node group created in the console, a bare PyTorchJob applied by hand, results copied with `kubectl cp`, node group deleted by hand | 2 | external baseline for lifecycle overhead and human effort (5.5); a second `e2-n2` repeat for the variance table | after `e2-n2-rep`, nothing else running |
+
+**`obj-e1-smoke`.** `targetTime: 10m`, checked offline 2026-11-29 (`solver_whatif.py --hash e43e19e7e524 --target 10m
+--cost 1.08`): Amdahl picks n=2 for any target above ~6m14s (predicted 6m14s, $0.51); the communication-aware model's
+held-out prediction for n=2 is 7m41s; measured `e1-n2` wall clock 8m32s. Re-run the script if the restored E1 history
+differs from `results/`. Write the solver's own prediction into your notes before the run finishes. Verify as in §3 plus the two v3.6.0 rows (`ScalingModel`
+event says `communication`; `bottleneckMargin` present). If the solver falls back to `amdahl`, the event gives the
+reason: fix it before any E2 objective run. CR: `make run-experiment EXP=obj-e1-smoke`; archive as `obj-e1-smoke`.
+
+**`e1-n1-rep`, `e1-n10-rep`.** Same CRs as `e1-n1`/`e1-n10` with `metadata.name` and `nodePoolName` changed.
+Archive as `e1-n1-rep`, `e1-n10-rep`. Both add E1 history entries at an existing n; the solver averages them, which is
+the intended behaviour. The analysis must then show both values, not the mean, in the E1 tables.
+
+**`man-e2-n2`.** Save the PyTorchJob the operator generated during `e2-n2-rep` (`kubectl get pytorchjob <name> -o
+yaml` while it runs) and re-apply it by hand with the operator-specific owner references and labels removed. Name
+the node group without the `dj-` prefix and confirm in `phases.go` that the stale-node cleanup only touches groups
+the operator created. Record the wall clock of every step with timestamps (console request → nodes Ready → GPU
+allocatable → job Running → job complete → results copied → node group deleted → Node objects removed) and the
+number of commands and console actions. Cost = 2 × 1.08 × (first request → node group deleted)/3600. There is no
+CR, so nothing is written to history; put the numbers into `results/man-e2-n2/notes.txt` together with
+`all_results.json` and `transfer_profile.json`, and tell `analyze.py` about the run only if it can take a run
+without `cr.yaml`.
 
 ---
 
@@ -148,10 +277,10 @@ make runlog                                                      # from operator
 # 7. only then start the next run
 ```
 
-The 10-node runs (`e1-n10`, `e2-n10`) take the longest to provision, and the Hyperstack console
-is the only place to check stock for ten L40s before the first one. Check it before step 1.
+The 10-node runs (`e2-n10`, `e3-n10`) take the longest to provision, and the Hyperstack console
+is the only place to check stock for ten `n3-A100x1-spot` nodes before the first one. Check it before step 1.
 
-Typical timings on `n3-L40x1`: Provisioning 7–8 min (VM ~5 min, GPU plugin ~2 min),
+Typical timings (measured on `n3-L40x1`): Provisioning 7–8 min (VM ~5 min, GPU plugin ~2 min),
 image pull 1–3 min (between Ready and Running), teardown ~1 min, stale-node cleanup
 ≤ 2 min after that.
 
@@ -179,11 +308,14 @@ kubectl get distributedtraininghistories -o custom-columns='NAME:.metadata.name,
 | **AllReduce timer verified** (multi-node) | `transfer_profile.json` | `allreduce_timing: cuda_events` and `allreduce_timing_check: ok` (hook time per step within 0.5 to 2 times the blocking probe, `allreduce_vs_probe_ratio` between about 0.7 and 1.4; the first real 2-node run gave 0.79, the probe being the slower of the two). `allreduce_bandwidth_MBs` must be below the link rate (~400 to 1000 MB/s here; `make netprobe`). **A bandwidth in GB/s means the timer measured kernel launch: discard the run's fractions.** Cross-check with the step times: AllReduce per step is about `avg_step_s(n) − avg_step_s(1)` |
 | instrumentation covers every gradient byte | `transfer_profile.json` | `hook_installed: true` and `hook_coverage: 1.0` on multi-node runs; `false`/`null` at 1 node |
 | gradient size is what the model implies | `grad_size_bytes` | full FT Pythia-410M ≈ 1.6 GB (405M × 4 B); LoRA smol_llama ≈ 369 kB |
-| NFS reads happened (E2) | `nfs_read_bytes` | > 0, and about the same for all n (fixed work, split across nodes; rank 0's share shrinks with n). 0 means page cache or synthetic data |
 | time attribution | `trainingTime` vs `train_runtime` | gap ≈ model load + eval + save (~1–2 min); a gap of 4–5 min means image pull / GPU lag leaked in (old operator) |
 | teardown clean | `kubectl get nodes`, console | no `dj-*` nodes, no `dj-*` node group |
+| solver model (objective runs, operator ≥ v3.6.0) | `kubectl get dj $NAME -o jsonpath='{.status.resolvedTopology}'`, `ScalingModel` event | `scalingModel: communication` once history has per-step fields; the event lists compute, data load, L, B and serial time. `amdahl` with a reason otherwise |
+| bottleneck margin (operator ≥ v3.6.0) | `status.results.bottleneckMargin`, `Bottleneck` event | a margin below 0.05 is flagged borderline: quote the fractions, not only the class |
+| NFS traffic (image ≥ v2.8.0, E2) | `transfer_profile.json` | `nfs_server_read_bytes` > 0 and `nfs_mounts` lists the output PVC mount; `nfs_read_bytes` (process counter) is page-cache dependent, do not quote it |
+| no GPU-less node (GPU runs, operator ≥ v3.6.0) | events | no `GPUMissing`. If one appears, the run is already Failed and its pool is being deleted: note the node in `notes.txt` and re-apply the CR |
 
-**Run log:** do not type it by hand. `make runlog` (from `operator/`) writes
+**Run log & key metrics:** do not type it by hand. `make runlog` (from `operator/`) writes
 `results/RUNLOG.md` from the archives: one row per run with date, label, nodes, provisioning,
 training, inner loop, throughput, α (analysis, wall clock), bottleneck, eval loss and cost.
 The only manual input is `results/<RUN>/notes.txt` for anomalies. Re-run `make runlog` after each
@@ -247,13 +379,14 @@ it with `kubectl apply -k config/grafana` (the sidecar picks it up within a minu
   `train_runtime` as well (η = T₁/(n·Tₙ), α = (1−η)/(η(n−1))). The difference is the
   serial remainder (model load, eval, save) — report both (§3.6/§5.5).
 - **AllReduce fraction vs α (§6.6).** One point per run: x = `allreduce_fraction`, y = α
-  fitted by the solver after that run, or the recomputed α. Expect monotone growth with n
-  for E1; E2 adds the dataload fraction.
+  fitted by the solver after that run, or the recomputed α. On E1 α falls while the share
+  rises, so report it next to the model comparison (`solver_whatif.py --loo`, `fig_scaling_models`;
+  `docs/PROJECT.md` 6.2).
 - **Bytes check (§6.4).** `hook_coverage` = 1.0 is the instrumentation validation;
   `total_allreduce_bytes` = `total_reduced_bytes` × 2(n−1)/n is derived, say so.
 - **Bottleneck table (§6.7).** One row per run: fractions + class. LoRA runs are the
   known-compute-bound control.
-- **One command for all of it.** `make analyze` (from `operator/`; `NETPROBE_GBIT=3.1` adds the
+- **One command for all of it.** `make analyze` (from `operator/`; `NETPROBE_GBIT=<measured Gbit/s>` adds the
   iperf3 rate to the bandwidth figure) reads `results/` and writes `analysis_out/tables.md`, one
   CSV per table and the figures. It skips `*-warmup` runs, and skips any table or figure whose data
   does not exist yet, so it can be run after every archived run.
@@ -278,7 +411,7 @@ it with `kubectl apply -k config/grafana` (the sidecar picks it up within a minu
 - **Variance.** `e2-n2` vs `e2-n2-rep` (and any objective run that chose 2 nodes) gives
   the relative run-to-run difference in training time and in each fraction. Quote it next to
   every claim that compares two runs; differences smaller than it are not findings.
-- **Lifecycle overhead (§5.5).** Provisioning and teardown times of all 19 runs form the
+- **Lifecycle overhead (§5.5).** Provisioning and teardown times of all runs form the
   distribution (median, min, max); the collection overhead is `Collecting` → `Succeeded`.
 
 ---
@@ -295,7 +428,7 @@ it with `kubectl apply -k config/grafana` (the sidecar picks it up within a minu
 | CR gone but `dj-*` node group still in Hyperstack | deleted during Provisioning with operator < v3.3.0 | README → *Remediation — a node group the operator no longer tracks* |
 | `NotReady` `dj-*` node lingers | kubelet heartbeat outlived the VM; operator < v3.4.0 skipped it once | `kubectl delete node <name>`; ≥ v3.4.0 retries by itself |
 | *targetTime … unreachable at maxNodes* | with the current α no node count meets the target (training time only, provisioning excluded) | pick a reachable target from `predT(n) = W / (p·n·η(n))`; check the history isn't mixing old/new attribution |
-| solver picked 1 node for an objective run | cheapest configuration that meets the target; correct behaviour | tighten `targetTime` if you want to see it scale |
+| solver picked 2 nodes for an objective run | the floor (`minSolverNodes = 2`): 2 is the cheapest count that meets the target; correct behaviour | tighten `targetTime` if you want to see it scale |
 | Grafana shows no new run | operator target down, or `honorLabels` lost the CR namespace | check Prometheus targets; `kubectl -n distributed-training-system get svc distributed-training-controller-manager-metrics-http` |
 
 ---

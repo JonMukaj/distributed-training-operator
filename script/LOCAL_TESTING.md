@@ -125,6 +125,42 @@ python pretokenize.py --model_name EleutherAI/pythia-160m \
   --seq_len 256 --drop_empty --out ./wikitext2-tok
 ```
 
+### 2d½. bf16 gradient exchange is cluster-only
+
+`--grad_comm_dtype bf16` hangs at the first optimizer step with two gloo ranks on one local GPU (observed
+2026-11-27, torch 2.4.1). It runs on the cluster with NCCL (`e3-n2`, `e4-n2`). From image v2.8.0 the timer
+check scales the fp32 probe to the bf16 wire volume; the archived bf16 runs read 0.56 and 0.55 under the old
+check, 1.12 and 1.09 corrected.
+
+### 2e. Data-bound control (validates the data-load timer and the classifier)
+
+`--dataload_delay_ms D` sleeps D ms per micro-batch in the data collator, so the expected data-load time
+per optimizer step is `D × gradient_accumulation_steps`. With `--dataloader_num_workers 0` nothing is
+hidden by prefetching:
+
+```bash
+torchrun --standalone --nproc_per_node=1 finetune.py \
+  --model_name_or_path EleutherAI/pythia-70m --dataset_name synthetic --synthetic_samples 1000 \
+  --synthetic_seq_len 512 --max_train_samples 768 --max_eval_samples 16 --validation_split_percentage 0.2 \
+  --use_lora false --per_device_train_batch_size 16 --gradient_accumulation_steps 4 --num_train_epochs 1 \
+  --do_train --do_eval --bf16 --save_strategy no --report_to none --profile_warmup_steps 3 \
+  --dataloader_num_workers 0 --dataload_delay_ms 500 --output_dir ./out/dbc
+```
+
+Measured on the RTX 4060 (2026-11-27), against `dataload_delay_expected_s_per_step` in the profile:
+
+| delay | workers | expected s/step | measured `avg_dataload_s` | dataload fraction | class (operator rule) |
+|---|---|---|---|---|---|
+| 0 | 0 | 0 | 0.019 | 0.011 | compute-bound |
+| 100 ms | 0 | 0.400 | 0.417 | 0.198 | compute-bound |
+| 250 ms | 0 | 1.000 | 0.997 | 0.372 | compute-bound |
+| 500 ms | 0 | 2.000 | 1.971 | 0.514 | data-bound |
+| 250 ms | 2 | 1.000 | 0.005 | 0.003 | compute-bound |
+
+Above the 0.019 s baseline the timer recovers the injected time within 2.5 %. With two workers the same
+delay disappears: the profile measures *exposed* data-load time (the step waiting for a batch), not the work
+the workers do in the background, which is what limits throughput. The cluster version is the `dbc-n1` CR.
+
 ## 3. script.py (standalone reference)
 
 ```bash

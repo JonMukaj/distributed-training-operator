@@ -17,7 +17,7 @@ epochs, machine type), which is the operator's own grouping. The series name com
 does not exist yet (for example solver accuracy before any objective run) is skipped with a
 note, so the script runs at every stage of the campaign.
 
-Definitions (match PROJECT.md section 5 and METRICS.md):
+Definitions (match docs/PROJECT.md section 5 and docs/METRICS.md):
   wall throughput  P = totalWork / trainingSeconds         (what the solver fits)
   inner throughput   = totalWork / train_runtime           (Trainer's inner loop)
   efficiency       eta(n) = (P(n)/n) / (P(nmin)/nmin),  alpha = (1 - eta) / (eta (n - 1))
@@ -113,7 +113,7 @@ def load_runs(results, include_warmups=False):
         prov = q(spec["provisioningSeconds"]) if "provisioningSeconds" in spec else None
         f = lambda k, src=spec: float(src[k]) if k in src and src[k] not in (None, "") else None
         r = {
-            "run": d.name, "hash": spec.get("configHash", ""), "nodes": n,
+            "run": d.name, "hash": sw.run_hash(d, spec), "nodes": n,
             "experiment": labels.get("experiment", ""),
             "kind": "objective" if objective else ("repeat" if labels.get("experiment", "").endswith("-rep") else "fixed"),
             "machine": spec.get("machineType", ""),
@@ -125,6 +125,7 @@ def load_runs(results, include_warmups=False):
             "ar_bw_mbs": f("allReduceBandwidthMBs"), "nfs_bw_mbs": f("nfsReadBandwidthMBs"),
             "grad_bytes": spec.get("gradSizeBytes"),
             "hook_coverage": tp.get("hook_coverage"), "nfs_read_bytes": tp.get("nfs_read_bytes"),
+            "nfs_server_read_bytes": tp.get("nfs_server_read_bytes"),
             "eval_loss": ar.get("eval_loss"), "perplexity": ar.get("perplexity"),
             "target_s": go_duration(((objective or {}).get("targetTime"))),
             "max_nodes": (objective or {}).get("maxNodes"),
@@ -163,6 +164,16 @@ def ar_invalid_reason(n, tp, bw_mbs):
     if bw_mbs is not None and bw_mbs > MAX_PLAUSIBLE_MBS:
         return f"AllReduce bandwidth {bw_mbs:.0f} MB/s exceeds the link"
     return ""
+
+
+def margin(compute, allreduce, dataload):
+    """Distance from the boundary that decided the class (operator: bottleneckMargin in phases.go)."""
+    if compute >= COMPUTE_BOUND:
+        return compute - COMPUTE_BOUND
+    return min(COMPUTE_BOUND - compute, abs(allreduce - dataload))
+
+
+BORDERLINE = 0.05   # operator: borderlineMargin
 
 
 def classify(compute, allreduce, dataload):
@@ -303,6 +314,54 @@ def order(runs):
     return sorted(runs, key=lambda r: (r["series"], r["nodes"], r["kind"] != "fixed", r["run"]))
 
 
+def model_rows(runs, results):
+    """Rows of the two model tables: leave-one-n-out per series, and predictions of the other multi-node runs."""
+    entries = sw.load(results, None)
+    names = {r["hash"]: r["series"] for r in runs}
+    pct = lambda p, a: f"{sw._ape(p, a):.1f}%" if p is not None and a else "-"
+    mean = lambda xs: sum(xs) / len(xs) if xs else None
+    loo, covered = [], set()
+    for h in sorted({e["hash"] for e in entries}):
+        es = [e for e in entries if e["hash"] == h]
+        ns = sorted({e["nodes"] for e in es})
+        if len(ns) < 3:
+            continue
+        covered |= {e["run"] for e in es}
+        apes_a, apes_c = [], []
+        for n in ns:
+            rest = [e for e in es if e["nodes"] != n]
+            act = mean([e["T"] for e in es if e["nodes"] == n])
+            act_in = mean([e["inner"] for e in es if e["nodes"] == n and e.get("inner")])
+            m = sw.Model(rest)
+            apes_a.append(sw._ape(m.t(n), act))
+            try:
+                cm = sw.CommModel(rest)
+                pc, pi = cm.t(n), cm.inner(n)
+                apes_c.append(sw._ape(pc, act))
+            except (ValueError, ZeroDivisionError):
+                pc = pi = None
+            loo.append([names.get(h, h[:6]), n, minutes(act), minutes(m.t(n)), fmt(m.alpha, 3), pct(m.t(n), act),
+                        minutes(pc), pct(pc, act), minutes(act_in), minutes(pi), pct(pi, act_in)])
+        loo.append([names.get(h, h[:6]), "mean", "", "", "", f"{np.mean(apes_a):.1f}%", "",
+                    f"{np.mean(apes_c):.1f}%" if apes_c else "-", "", "", ""])
+    transfer = []
+    for e in sorted(entries, key=lambda e: (e["base"], e["nodes"], e["run"])):
+        if e["run"] in covered or e["nodes"] < 2:
+            continue
+        try:
+            p = sw.predict_from_others(entries, e["run"])
+        except (ValueError, ZeroDivisionError):
+            continue
+        two = lambda v: "-" if v is None else f"{v:.2f}s"
+        transfer.append([e["run"], e["nodes"], e["dtype"], ", ".join(sorted({names.get(x["hash"], "?") for x in entries
+                                                                             if x["run"] in p["series_runs"]})),
+                         two(p["pred_ar"]), two(p["ar"]), two(p["pred_step"]), two(p["step"]),
+                         minutes(p["pred_inner"]), minutes(p["inner"]), pct(p["pred_inner"], p["inner"]),
+                         minutes(p["pred_wall"]), minutes(p["wall"]), pct(p["pred_wall"], p["wall"]),
+                         pct(p["amdahl_wall"], p["wall"])])
+    return loo, transfer
+
+
 def build_tables(runs, results, T):
     rs = order(runs)
 
@@ -324,16 +383,25 @@ def build_tables(runs, results, T):
                "(model load, eval, save).")
 
     T.add("bottleneck", "Bottleneck class per run",
-          ["run", "n", "compute", "allreduce", "dataload", "class (recomputed)", "class (operator status)", "agree"],
+          ["run", "n", "compute", "allreduce", "dataload", "class (recomputed)", "margin", "class (operator status)", "agree"],
           [[r["run"], r["nodes"], fmt(r["f_compute"], 3), fmt(r["f_allreduce"], 3), fmt(r["f_dataload"], 3),
-            r["bottleneck"] or "-", r["bottleneck_status"] or "-",
+            r["bottleneck"] or "-",
+            "-" if None in (r["f_compute"], r["f_allreduce"], r["f_dataload"]) else
+            fmt(margin(r["f_compute"], r["f_allreduce"], r["f_dataload"]), 3)
+            + (" (borderline)" if margin(r["f_compute"], r["f_allreduce"], r["f_dataload"]) < BORDERLINE else ""),
+            r["bottleneck_status"] or "-",
             "-" if not (r["bottleneck"] and r["bottleneck_status"]) else ("yes" if r["bottleneck"] == r["bottleneck_status"] else "NO")]
            for r in rs if r["bottleneck"]])
 
     T.add("instrumentation", "Instrumentation checks",
-          ["run", "n", "hook_coverage (expect 1.0)", "grad bytes", "AllReduce MB/s", "NFS read MB/s", "NFS read bytes"],
+          ["run", "n", "hook_coverage (expect 1.0)", "grad bytes", "AllReduce MB/s", "NFS read MB/s",
+           "process read bytes", "NFS server read bytes"],
           [[r["run"], r["nodes"], fmt(r["hook_coverage"], 3), fmt(r["grad_bytes"], 0), fmt(r["ar_bw_mbs"], 1),
-            fmt(r["nfs_bw_mbs"], 2), fmt(r["nfs_read_bytes"], 0)] for r in rs])
+            fmt(r["nfs_bw_mbs"], 2), fmt(r["nfs_read_bytes"], 0), fmt(r["nfs_server_read_bytes"], 0)] for r in rs],
+          foot="Process read bytes come from /proc/<pid>/io: page-cache dependent, and reads of DataLoader workers "
+               "that exited are lost (a cache-building run shows ~0.8 MB, a warm-cache run ~19 MB). NFS server read "
+               "bytes come from the NFS client's /proc/self/mountstats (training image v2.8.0 on) and count what "
+               "actually crossed the network.")
 
     bad = [r for r in rs if r["ar_flag"]]
     if bad:
@@ -445,6 +513,24 @@ def build_tables(runs, results, T):
     T.add("variance", "Run-to-run variance (same series and node count)",
           ["series", "n", "runs", "which", "mean training", "spread (max-min)/mean", "allreduce fraction spread"], var,
           note="needs two runs of the same configuration (e2-n2 and e2-n2-rep)")
+
+    loo_rows, transfer_rows = model_rows(runs, results)
+    T.add("model_loo", "Scaling models: leave-one-node-count-out (Amdahl vs communication-aware)",
+          ["series", "held-out n", "measured wall", "Amdahl", "alpha", "APE", "comm-aware", "APE",
+           "measured inner", "comm-aware inner", "APE"], loo_rows,
+          note="needs a series with three or more node counts",
+          foot="Each node count is hidden in turn; both models are fitted on the others and predict it. Amdahl is the "
+               "operator's solver model (one alpha). The communication-aware model (`script/solver_whatif.py`, "
+               "CommModel) builds the step from measured compute and data-load time plus a ring AllReduce "
+               "2(n-1)L + 2(n-1)/n S/B, with L and B fitted on the other multi-node runs. A held-out n=1 has no "
+               "1-node run in its fit, so its serial time comes from multi-node runs.")
+    T.add("model_transfer", "Communication-aware predictions of runs outside a fitted series",
+          ["run", "n", "gradients", "fitted on", "AllReduce/step pred", "meas", "step pred", "meas",
+           "inner pred", "meas", "APE", "wall pred", "meas", "APE", "Amdahl wall APE"], transfer_rows,
+          note="needs multi-node runs whose own series has fewer than three node counts",
+          foot="No measurement of the predicted run is used: compute, data load and serial time come from the fp32 "
+               "runs of its series, the network from every other multi-node fp32 run. A bf16 run is predicted with "
+               "the gradient volume halved. Amdahl sees only the fp32 series and cannot represent the dtype.")
 
     # GPU metrics, when archived
     gpu = load_gpu(results)
@@ -592,6 +678,63 @@ def fig_alpha(runs, out):
     axes[0].set_ylabel("alpha (scaling overhead)")
     axes[0].legend(loc="lower right", fontsize=9)
     save(fig, out, "fig_alpha_vs_allreduce")
+
+
+def fig_models(runs, results, out):
+    """Per series with three or more node counts: measured inner-loop efficiency against the two models, and the
+    measured AllReduce time per step against the two network fits (why the latency term is needed)."""
+    import matplotlib.pyplot as plt
+    entries = [e for e in sw.load(results, None) if sw._instrumented(e)]
+    names = {r["hash"]: r["series"] for r in runs}
+    series = [h for h in sorted({e["hash"] for e in entries}) if len({e["nodes"] for e in entries if e["hash"] == h}) >= 3]
+    if not series:
+        return print("[skip] fig_scaling_models: no series with three or more node counts")
+    fig, axes = plt.subplots(len(series), 2, figsize=(9.2, 3.9 * len(series)), squeeze=False)
+    for row, h in zip(axes, series):
+        es = [e for e in entries if e["hash"] == h]
+        name = names.get(h, h[:6])
+        nmax = max(e["nodes"] for e in es)
+        grid = np.linspace(1, nmax, 200)
+        cm = sw.CommModel(es)
+        inner_es = [{**e, "P": e["W"] / e["inner"], "T": e["inner"]} for e in es]   # Amdahl on the inner loop
+        am = sw.Model(inner_es)
+        t1 = np.mean([e["inner"] for e in es if e["nodes"] == 1]) if any(e["nodes"] == 1 for e in es) else cm.inner(1)
+        meas = sorted({e["nodes"] for e in es})
+        eta_meas = [t1 / (n * np.mean([e["inner"] for e in es if e["nodes"] == n])) for n in meas]
+
+        ax = row[0]
+        ax.plot(grid, [sw.eta(n, am.alpha) for n in grid], color=SLOT[1], linestyle=(0, (5, 3)),
+                label=f"Amdahl, one alpha ({am.alpha:.2f})", zorder=2)
+        ax.plot(grid, [cm.inner(1) / (n * cm.inner(n)) for n in grid], color=SLOT[0],
+                label="communication-aware", zorder=2)
+        ax.plot(meas, eta_meas, linestyle="none", marker="o", markersize=8, color=INK, markeredgecolor=SURFACE,
+                markeredgewidth=2, label="measured", zorder=3)
+        ax.set_ylim(0, 1.08)
+        ax.set_xticks(meas)
+        ax.set_xlabel("nodes")
+        ax.set_ylabel("scaling efficiency (inner loop)")
+        ax.set_title(f"{name}: efficiency, both models fitted on all points", pad=10)
+        ax.legend(fontsize=8, loc="upper right")
+
+        ax = row[1]
+        multi = [e for e in es if e["nodes"] > 1]
+        x2 = lambda n: 2 * (n - 1) / n * cm.grad_bytes / 1e9
+        ib_only = sum(x2(e["nodes"]) * sw._ar_per_step(e) for e in multi) / sum(x2(e["nodes"]) ** 2 for e in multi)
+        g2 = grid[grid >= 2]
+        ax.plot(g2, [x2(n) * ib_only for n in g2], color=SLOT[1], linestyle=(0, (5, 3)),
+                label=f"bandwidth only (B={1e3 / ib_only:.0f} MB/s)", zorder=2)
+        ax.plot(g2, [cm.ar(n) for n in g2], color=SLOT[0],
+                label=f"latency + bandwidth (L={cm.L * 1e3:.0f} ms/hop, B={cm.bandwidth_mbs:.0f} MB/s)", zorder=2)
+        ax.plot([e["nodes"] for e in multi], [sw._ar_per_step(e) for e in multi], linestyle="none", marker="o",
+                markersize=8, color=INK, markeredgecolor=SURFACE, markeredgewidth=2, label="measured", zorder=3)
+        ax.set_ylim(0, max(sw._ar_per_step(e) for e in multi) * 1.35)
+        ax.set_xticks(sorted({e["nodes"] for e in multi}))
+        ax.set_xlabel("nodes")
+        ax.set_ylabel("AllReduce per optimizer step (s)")
+        ax.set_title(f"{name}: AllReduce time per step", pad=10)
+        ax.legend(fontsize=8, loc="upper left")
+    fig.tight_layout()
+    save(fig, out, "fig_scaling_models")
 
 
 def fig_bandwidth(runs, out, netprobe_gbit):
@@ -836,6 +979,7 @@ def main():
         fig_breakdown(runs, out)
         fig_scaling(runs, out)
         fig_alpha(runs, out)
+        fig_models(runs, a.results, out)
         fig_bandwidth(runs, out, a.netprobe_gbit)
         fig_solver(runs, a.results, out)
         fig_cost(runs, out)

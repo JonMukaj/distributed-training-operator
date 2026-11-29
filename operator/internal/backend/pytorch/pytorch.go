@@ -247,6 +247,22 @@ type transferProfile struct {
 	AllReduceBandwidthMBs float64 `json:"allreduce_bandwidth_MBs"`
 	NFSReadBandwidthMBs   float64 `json:"nfs_read_bandwidth_MBs"`
 	NFSWriteBandwidthMBs  float64 `json:"nfs_write_bandwidth_MBs"`
+
+	// Per-step costs: inputs of the solver's communication-aware model.
+	NumSteps     int     `json:"num_steps"`
+	AvgComputeS  float64 `json:"avg_compute_s"`
+	AvgDataloadS float64 `json:"avg_dataload_s"`
+	BatchSize    int     `json:"batch_size"`
+	GradAccum    int     `json:"gradient_accumulation_steps"`
+	// Absent in profiles older than image v2.7.0, which always sent fp32.
+	GradCommDtype string `json:"grad_comm_dtype"`
+
+	// NFS client counters (/proc/self/mountstats) from image v2.8.0 on: bytes the pod
+	// actually fetched from / sent to the NFS server. nil when not reported or when
+	// nothing is NFS-mounted.
+	NFSServerReadBytes        *int64   `json:"nfs_server_read_bytes"`
+	NFSServerWriteBytes       *int64   `json:"nfs_server_write_bytes"`
+	NFSServerReadBandwidthMBs *float64 `json:"nfs_server_read_bandwidth_MBs"`
 }
 
 // CollectResults implements backend.JobBackend.
@@ -304,6 +320,11 @@ func collectFromPVC(ctx context.Context, cs *kubernetes.Clientset, namespace, pv
 	if r.TrainSamples > 0 {
 		metrics["totalSamples"] = fmt.Sprintf("%d", r.TrainSamples)
 	}
+	// The training loop alone; wall-clock training time minus this is the serial
+	// remainder the communication-aware solver model needs.
+	if r.TrainRuntime > 0 {
+		metrics["trainRuntimeSeconds"] = fmt.Sprintf("%.3f", r.TrainRuntime)
+	}
 	loss := r.EvalLoss
 	if loss == 0 {
 		loss = r.TrainLoss
@@ -358,6 +379,28 @@ func foldTransferMetrics(tp transferProfile, metrics map[string]string) {
 	metrics["allreduceBandwidthMBs"] = fmt.Sprintf("%.4f", tp.AllReduceBandwidthMBs)
 	metrics["nfsReadBandwidthMBs"] = fmt.Sprintf("%.4f", tp.NFSReadBandwidthMBs)
 	metrics["nfsWriteBandwidthMBs"] = fmt.Sprintf("%.4f", tp.NFSWriteBandwidthMBs)
+
+	// Per-step costs (only when the profile measured steps).
+	if tp.NumSteps > 0 {
+		metrics["stepComputeSeconds"] = fmt.Sprintf("%.6f", tp.AvgComputeS)
+		metrics["stepDataloadSeconds"] = fmt.Sprintf("%.6f", tp.AvgDataloadS)
+		metrics["stepAllreduceSeconds"] = fmt.Sprintf("%.6f", tp.TotalAllReduceS/float64(tp.NumSteps))
+	}
+	if tp.BatchSize > 0 && tp.GradAccum > 0 {
+		metrics["samplesPerNodeStep"] = fmt.Sprintf("%d", tp.BatchSize*tp.GradAccum)
+	}
+	if tp.GradCommDtype != "" {
+		metrics["gradCommDtype"] = tp.GradCommDtype // non-numeric: the Prometheus export skips it
+	}
+	if tp.NFSServerReadBytes != nil {
+		metrics["nfsServerReadBytes"] = fmt.Sprintf("%d", *tp.NFSServerReadBytes)
+	}
+	if tp.NFSServerWriteBytes != nil {
+		metrics["nfsServerWriteBytes"] = fmt.Sprintf("%d", *tp.NFSServerWriteBytes)
+	}
+	if tp.NFSServerReadBandwidthMBs != nil {
+		metrics["nfsServerReadBandwidthMBs"] = fmt.Sprintf("%.4f", *tp.NFSServerReadBandwidthMBs)
+	}
 }
 
 // ---------------------------------------------------------------------------

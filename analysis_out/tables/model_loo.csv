@@ -1,0 +1,7 @@
+series,held-out n,measured wall,Amdahl,alpha,APE,comm-aware,APE,measured inner,comm-aware inner,APE
+e1,1,7m40s,17m04s,0.182,122.6%,8m40s,13.0%,7m15s,7m04s,2.4%
+e1,2,8m32s,6m09s,0.603,28.0%,7m41s,10.0%,7m17s,5m58s,18.0%
+e1,5,5m44s,5m16s,0.609,8.1%,5m39s,1.5%,4m05s,4m04s,0.3%
+e1,7,5m02s,5m19s,0.642,5.5%,4m58s,1.4%,3m18s,3m25s,3.7%
+e1,10,4m39s,5m26s,0.676,16.8%,3m56s,15.4%,2m55s,2m23s,17.9%
+e1,mean,,,,36.2%,,8.3%,,,

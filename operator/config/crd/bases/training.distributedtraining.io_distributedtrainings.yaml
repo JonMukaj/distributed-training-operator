@@ -208,6 +208,20 @@ spec:
                     format: int32
                     minimum: 2
                     type: integer
+                  scalingModel:
+                    description: |-
+                      ScalingModel selects how the solver predicts training time per node count.
+                      "amdahl" fits a single scaling penalty alpha to the run history.
+                      "communication" builds each step from the measured compute and data-load
+                      time plus a ring AllReduce cost (latency per hop and bandwidth, fitted to
+                      the multi-node runs of the same machine type); it falls back to amdahl,
+                      with a Warning event, when the history lacks per-step measurements.
+                      "auto" (the default) uses communication when it can and amdahl otherwise.
+                    enum:
+                    - auto
+                    - amdahl
+                    - communication
+                    type: string
                   targetTime:
                     description: |-
                       TargetTime is the desired maximum wall-clock duration (e.g. "2h", "90m").
@@ -846,6 +860,11 @@ spec:
                     description: Nodes is the solver-selected node count.
                     format: int32
                     type: integer
+                  scalingModel:
+                    description: |-
+                      ScalingModel is the model the solver used: amdahl or communication.
+                      Empty for calibration runs.
+                    type: string
                   workerReplicas:
                     description: WorkerReplicas is the worker replica count (pytorch
                       only).
@@ -868,6 +887,14 @@ spec:
                     - compute-bound
                     - communication-bound
                     - data-bound
+                    type: string
+                  bottleneckMargin:
+                    description: |-
+                      BottleneckMargin is how far the run is from a class boundary, as a fraction
+                      of the step: compute fraction minus the compute-bound threshold for a
+                      compute-bound run; otherwise the smaller of the threshold minus the compute
+                      fraction and the gap between the AllReduce and data-load fractions. A small
+                      margin (below 0.05) means run-to-run noise could change the class.
                     type: string
                   collectionTime:
                     description: |-

@@ -410,6 +410,17 @@ type ObjectiveSpec struct {
 	// MaxNodes is a hard cap on the node count the solver may select.
 	// +kubebuilder:validation:Minimum=2
 	MaxNodes int32 `json:"maxNodes"`
+
+	// ScalingModel selects how the solver predicts training time per node count.
+	// "amdahl" fits a single scaling penalty alpha to the run history.
+	// "communication" builds each step from the measured compute and data-load
+	// time plus a ring AllReduce cost (latency per hop and bandwidth, fitted to
+	// the multi-node runs of the same machine type); it falls back to amdahl,
+	// with a Warning event, when the history lacks per-step measurements.
+	// "auto" (the default) uses communication when it can and amdahl otherwise.
+	// +kubebuilder:validation:Enum=auto;amdahl;communication
+	// +optional
+	ScalingModel string `json:"scalingModel,omitempty"`
 }
 
 // DistributedTrainingSpec defines the desired state of a DistributedTraining.
@@ -535,6 +546,14 @@ type JobResults struct {
 	// +optional
 	// +kubebuilder:validation:Enum=compute-bound;communication-bound;data-bound
 	Bottleneck string `json:"bottleneck,omitempty"`
+
+	// BottleneckMargin is how far the run is from a class boundary, as a fraction
+	// of the step: compute fraction minus the compute-bound threshold for a
+	// compute-bound run; otherwise the smaller of the threshold minus the compute
+	// fraction and the gap between the AllReduce and data-load fractions. A small
+	// margin (below 0.05) means run-to-run noise could change the class.
+	// +optional
+	BottleneckMargin string `json:"bottleneckMargin,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +582,11 @@ type ResolvedTopology struct {
 	// Omitted when the machine type is not in the cost ConfigMap.
 	// +optional
 	EstimatedCost string `json:"estimatedCost,omitempty"`
+
+	// ScalingModel is the model the solver used: amdahl or communication.
+	// Empty for calibration runs.
+	// +optional
+	ScalingModel string `json:"scalingModel,omitempty"`
 }
 
 // DistributedTrainingStatus defines the observed state of a DistributedTraining.

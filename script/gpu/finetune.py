@@ -153,6 +153,33 @@ def read_tree_io():
     return total_r, total_w
 
 
+def read_nfs_mountstats(path="/proc/self/mountstats"):
+    """Bytes the kernel's NFS client fetched from / sent to the server, per NFS mount:
+    {mount point: (server_read_bytes, server_write_bytes)}.
+
+    Unlike /proc/<pid>/io these count every byte that crossed the network for the mount,
+    whichever process caused it (DataLoader workers that have already exited included)
+    and however it was read (read() or a memory-mapped Arrow file). Page-cache hits are
+    not counted, which is the point: they never touch NFS. The "bytes:" line holds
+    normal read/write, direct read/write, server read/write, read/write pages."""
+    stats, mount = {}, None
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith("device "):
+                    parts = line.split()
+                    # device <src> mounted on <mountpoint> with fstype <type> ...
+                    fstype = parts[parts.index("fstype") + 1] if "fstype" in parts else ""
+                    mount = parts[4] if fstype.startswith("nfs") and len(parts) > 4 else None
+                elif mount and line.strip().startswith("bytes:"):
+                    vals = [int(v) for v in line.split()[1:]]
+                    if len(vals) >= 6:
+                        stats[mount] = (vals[4], vals[5])
+    except OSError:
+        return {}
+    return stats
+
+
 def dir_size_bytes(directory):
     total = 0
     for root, _, files in os.walk(directory):
@@ -302,6 +329,7 @@ class TransferProfileCallback(TrainerCallback):
         self.warmup = warmup_steps
         self.probe_mib = probe_mib
         self.grad_comm_dtype = grad_comm_dtype
+        self.extra = {}                 # run-level fields merged into the profile (e.g. an injected data-load delay)
         self.probe = None               # (seconds per pass, bytes per pass)
         self.comm = CommState(1)
         self.world_size = 1
@@ -318,6 +346,7 @@ class TransferProfileCallback(TrainerCallback):
         self.step_start = self.last_step_end = self.train_start = self.measured_end = None
         self.recording = False
         self.io0 = (0, 0)
+        self.nfs0 = {}                  # NFS mountstats at the start of the measured window
 
     # -- data-loader timing ---------------------------------------------------
     def _loaded(self, dt):
@@ -375,6 +404,7 @@ class TransferProfileCallback(TrainerCallback):
             self._sync()
             self.comm.reset()          # drops warm-up events and byte counts too
             self.io0 = read_tree_io()
+            self.nfs0 = read_nfs_mountstats()
             self.train_start = self.last_step_end  # this step's batches were fetched after that
         self.recording = state.global_step >= self.warmup
         if self.use_cuda and self.hook_installed:
@@ -409,13 +439,17 @@ class TransferProfileCallback(TrainerCallback):
         io1 = read_tree_io()
         nfs_read_b = max(0, io1[0] - self.io0[0])
         nfs_write_b = max(0, io1[1] - self.io0[1])
+        nfs1 = read_nfs_mountstats()
+        nfs_mounts = sorted(m for m in nfs1 if m in self.nfs0)
+        server_read_b = sum(max(0, nfs1[m][0] - self.nfs0[m][0]) for m in nfs_mounts) if nfs_mounts else None
+        server_write_b = sum(max(0, nfs1[m][1] - self.nfs0[m][1]) for m in nfs_mounts) if nfs_mounts else None
         total_dataload_s = self.dataload_total
         step_window_s = sum(self.compute_times)   # on_step_begin to on_step_end minus fetches; contains the AllReduce
         # Exclusive compute: the step window minus the time communication was in flight. Communication overlaps
         # the last micro-batch's backward only, so with gradient accumulation this lower bound is tight.
         total_compute_s = max(0.0, step_window_s - self.comm.total_s)
         samples_per_step = args.per_device_train_batch_size * args.gradient_accumulation_steps * self.world_size
-        total_samples = steps * samples_per_step
+        measured_samples = steps * samples_per_step   # samples in the measured window (warm-up steps excluded)
         wire_bytes = int(round(self.comm.wire_bytes))
         frac = lambda x: x / total_s if total_s > 0 else 0.0
         reduced_per_step = self.comm.reduced_bytes / steps if steps else 0
@@ -427,7 +461,10 @@ class TransferProfileCallback(TrainerCallback):
         if self.probe:
             probe_s, probe_bytes = self.probe
             probe_bw = probe_bytes * self.comm.wire_factor / 1e6 / probe_s if probe_s > 0 else None
-            expected_s = probe_s * (self.grad_size_bytes / probe_bytes) if probe_bytes else None
+            # The probe reduces fp32; scale the gradient to the bytes actually sent (half for a bf16 exchange),
+            # otherwise a bf16 run reads as twice as fast as the probe implies (ratio ~0.55 before v2.8.0).
+            wire_scale = torch.tensor([], dtype=self.comm.wire_dtype).element_size() / 4.0
+            expected_s = probe_s * (self.grad_size_bytes * wire_scale / probe_bytes) if probe_bytes else None
             if expected_s and steps:
                 ratio = ar_per_step / expected_s
                 check = "ok" if 0.5 <= ratio <= 2.0 else "suspect"
@@ -454,7 +491,7 @@ class TransferProfileCallback(TrainerCallback):
             "total_training_s": total_s,
             "num_steps": steps,
             "warmup_steps": self.warmup,
-            "total_samples": total_samples,
+            "measured_samples": measured_samples,
             "avg_step_s": total_s / steps if steps else 0.0,
             "avg_compute_s": total_compute_s / steps if steps else 0.0,
             "avg_step_window_s": step_window_s / steps if steps else 0.0,
@@ -470,8 +507,17 @@ class TransferProfileCallback(TrainerCallback):
             "total_reduced_bytes": self.comm.reduced_bytes,
             "hook_coverage": hook_coverage,
             "total_allreduce_bytes": wire_bytes,
+            # /proc/<pid>/io of this process and its live children: page-cache dependent, and reads of
+            # DataLoader workers that exited before the end are lost. Kept for continuity with older runs.
             "nfs_read_bytes": nfs_read_b,
             "nfs_write_bytes": nfs_write_b,
+            # The NFS client's own count of bytes fetched from / sent to the server over the measured
+            # window, all NFS mounts of the pod summed (None when nothing is NFS-mounted). Use these.
+            "nfs_server_read_bytes": server_read_b,
+            "nfs_server_write_bytes": server_write_b,
+            "nfs_mounts": nfs_mounts,
+            "nfs_server_read_bandwidth_MBs": (server_read_b / 1e6) / total_dataload_s
+            if server_read_b is not None and total_dataload_s > 0 else None,
             "checkpoint_size_bytes": dir_size_bytes(output_dir),
 
             "grad_comm_dtype": self.grad_comm_dtype,
@@ -487,6 +533,7 @@ class TransferProfileCallback(TrainerCallback):
             "nfs_read_bandwidth_MBs": (nfs_read_b / 1e6) / total_dataload_s if total_dataload_s > 0 else 0.0,
             "nfs_write_bandwidth_MBs": (nfs_write_b / 1e6) / total_s if total_s > 0 else 0.0,
         }
+        profile.update(self.extra)
         os.makedirs(output_dir, exist_ok=True)
         with open(os.path.join(output_dir, "transfer_profile.json"), "w") as f:
             json.dump(profile, f, indent=2)
@@ -660,6 +707,25 @@ class DataArguments:
             "help": "Text mode only: tokenise every document, close it with EOS, concatenate the stream and cut it "
                     "into max_seq_length blocks, so every sample has max_seq_length real tokens (as the synthetic "
                     "rows do). Without it each row is truncated and padded per batch, and samples differ in length."
+        }
+    )
+    tokenize_on_the_fly: bool = field(
+        default=False,
+        metadata={
+            "help": "Text mode only: skip the tokenised cache and tokenise each batch when the DataLoader fetches "
+                    "it (datasets.set_transform), so reading and tokenising the raw text falls inside the measured "
+                    "data-load time. Rows are truncated to max_seq_length, not packed. Used for the data-bound "
+                    "control run; implies --remove_unused_columns False (the raw text column must reach the "
+                    "transform)."
+        }
+    )
+    dataload_delay_ms: float = field(
+        default=0.0,
+        metadata={
+            "help": "Data-bound control: sleep this many milliseconds per micro-batch in the data collator, so the "
+                    "data-load time is known in advance and the profile and bottleneck class can be checked against "
+                    "it. Recorded in transfer_profile.json. Use with --dataloader_num_workers 0 for an exact "
+                    "expectation. 0 disables."
         }
     )
     synthetic_samples: int = field(
@@ -998,6 +1064,22 @@ def main():
         with training_args.main_process_first(desc="pretokenized dataset labels"):
             tokenized_datasets = raw_datasets if "labels" in raw_datasets["train"].column_names \
                 else raw_datasets.map(add_labels, load_from_cache_file=not data_args.overwrite_cache)
+    elif data_mode == "text" and data_args.tokenize_on_the_fly:
+        def tokenize_batch(batch):
+            out = tokenizer(batch["text"], truncation=True, max_length=data_args.max_seq_length, padding=False)
+            out["labels"] = [list(ids) for ids in out["input_ids"]]
+            return out
+
+        with training_args.main_process_first(desc="text dataset filter"):
+            raw_datasets = raw_datasets.filter(
+                lambda ex: ex["text"].strip() != "", load_from_cache_file=not data_args.overwrite_cache,
+            )
+        raw_datasets.set_transform(tokenize_batch)   # runs per fetched batch, in the DataLoader
+        tokenized_datasets = raw_datasets
+        # The Trainer would otherwise drop the "text" column before the transform sees it.
+        training_args.remove_unused_columns = False
+        logger.info(f"Text mode: tokenised on the fly, max_seq_length={data_args.max_seq_length}, "
+                    f"train rows {len(tokenized_datasets['train'])}")
     elif data_mode == "text":
         def preprocess_text(examples):
             results = tokenizer(
@@ -1118,6 +1200,17 @@ def main():
         tokenizer, pad_to_multiple_of=8, return_tensors="pt", padding=True
     )
     logger.info("Using data collator of type {}".format(data_collator.__class__.__name__))
+    if data_args.dataload_delay_ms > 0:
+        # Data-bound control: a known delay per micro-batch, spent where the DataLoader builds the batch, so the
+        # profile's data-load time can be checked against it (expected per optimizer step: delay x accumulation,
+        # with --dataloader_num_workers 0; worker prefetching hides part of it otherwise).
+        base_collator, delay_s = data_collator, data_args.dataload_delay_ms / 1000.0
+
+        def data_collator(features):
+            time.sleep(delay_s)
+            return base_collator(features)
+
+        logger.info(f"Data-bound control: {data_args.dataload_delay_ms} ms injected per micro-batch")
 
     # Load model
     if model_args.model_name_or_path:
@@ -1180,6 +1273,13 @@ def main():
         if not profile_args.disable_transfer_profile:
             profiler = TransferProfileCallback(trainer, profile_args.profile_warmup_steps, profile_args.profile_probe_mib,
                                                profile_args.grad_comm_dtype)
+            if data_args.dataload_delay_ms > 0:
+                profiler.extra = {
+                    "dataload_delay_ms": data_args.dataload_delay_ms,
+                    "dataload_delay_expected_s_per_step":
+                        data_args.dataload_delay_ms / 1000.0 * training_args.gradient_accumulation_steps,
+                    "dataloader_num_workers": training_args.dataloader_num_workers,
+                }
             trainer.add_callback(profiler)
 
         training_start = datetime.now()
