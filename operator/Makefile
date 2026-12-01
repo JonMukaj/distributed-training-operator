@@ -374,9 +374,9 @@ monitoring-install: ## Install/upgrade Prometheus, Grafana, Pushgateway, the ope
 		-f $(MONITORING_VALUES) --set grafana.adminPassword=$(GRAFANA_PASSWORD)
 	helm upgrade --install pushgateway prometheus-community/prometheus-pushgateway \
 		--namespace monitoring --wait -f config/monitoring/values-pushgateway.yaml
-	kubectl apply -k config/grafana
-	kubectl apply -f config/monitoring/servicemonitor.yaml
-	kubectl apply -f config/monitoring/dcgm-servicemonitor.yaml
+	kubectl apply -k config/grafana --validate=false
+	kubectl apply -f config/monitoring/servicemonitor.yaml --validate=false
+	kubectl apply -f config/monitoring/dcgm-servicemonitor.yaml --validate=false
 	@echo "Grafana: make monitoring-grafana   (user admin / $(GRAFANA_PASSWORD))"
 
 .PHONY: monitoring-grafana

@@ -1,0 +1,34 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTrainingHistory
+metadata:
+  creationTimestamp: "2026-11-30T23:57:35Z"
+  generateName: djh-obj-e1-smoke-
+  generation: 1
+  labels:
+    config-hash: e43e19e7e52416433bed594069e37be55f352cb786e97ceea755a9d19f01674
+  name: djh-obj-e1-smoke-nnbfg
+  namespace: default
+  resourceVersion: "24028"
+  uid: afb6443f-f4bd-49f0-9c17-acdb2ceb61a1
+spec:
+  allReduceBandwidthMBs: "507.6548"
+  allReduceFraction: "0.511793"
+  backend: pytorch
+  computeFraction: "0.476772"
+  configHash: e43e19e7e52416433bed594069e37be55f352cb786e97ceea755a9d19f01674
+  dataloadFraction: "0.011304"
+  gradCommDtype: fp32
+  gradSizeBytes: 1621336064
+  innerSeconds: "442.265"
+  machineType: n3-A100x1-spot
+  nfsReadBandwidthMBs: "0.1690"
+  nodes: 2
+  provisioningSeconds: "404"
+  samplesPerNodeStep: 256
+  stepAllReduceSeconds: "3.193777"
+  stepComputeSeconds: "2.975232"
+  stepDataloadSeconds: "0.070539"
+  throughput: 66990654206n
+  totalAllReduceBytes: 108629516288
+  totalWork: "35840"
+  trainingSeconds: "535"

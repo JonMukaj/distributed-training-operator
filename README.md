@@ -524,9 +524,9 @@ This section covers the operator development workflow on a [Hyperstack](https://
 > From Step 3 on, every command runs from `operator/`, where the Makefile lives; paths
 > into `example/` are therefore written as `../example/...`.
 
-> **Automated.** Steps 1–5 and 3b (cluster, dependencies, monitoring, overlay, operator)
+> **Automated.** Steps 1–9 (cluster, CSI, NFS, Kubeflow, monitoring, overlay, operator)
 > run in one go with `HYPERSTACK_API_KEY=... [IMG=<image:tag>] script/hyperstack-bootstrap.sh` (Grafana keeps the default `admin` login unless `GRAFANA_PASSWORD` is set).
-> It stops before Step 7, so no GPU node group is started. Every step is idempotent;
+> It stops before Step 10, so no GPU node group is started. Every step is idempotent;
 > `START_STEP=<n>` resumes at a later step. The manual steps below remain the reference.
 
 ### Bootstrap and experiment workflow
@@ -547,7 +547,7 @@ and the run matrix and checks are in [`EXPERIMENTS.md`](EXPERIMENTS.md).
 IMG=<image:tag> script/hyperstack-bootstrap.sh
 ```
 
-The script runs Steps 1 to 5 and 3b. It does not start any GPU node group. It exports `KUBECONFIG` only
+The script runs Steps 1 to 9. It does not start any GPU node group. It exports `KUBECONFIG` only
 for itself, so point `kubectl` at the cluster in your shell:
 
 ```sh
@@ -651,31 +651,39 @@ echo "$B64_KUBECONFIG" | base64 -d > kubeconfig.yaml
 
 ---
 
-### Step 3 — Install cluster dependencies
+### Step 3 — Hyperstack CSI driver
 
 ```sh
 cd ../../../operator                 # all remaining steps run from operator/
 ```
 
-**CSI driver** (dynamic block storage for the NFS server):
+The Hyperstack CSI driver provides dynamic block storage for the NFS server:
 
 ```sh
 helm repo add nexgencloud https://nexgencloud.github.io/csi-hyperstack
 helm repo update
 helm install csi-hyperstack nexgencloud/csi-hyperstack --namespace kube-system --set hyperstack.apiKey=$HYPERSTACK_API_KEY
-# Wait until the node plugin has registered on every node; applying the NFS server before that fails its first attach with "CSINode ... does not contain driver hyperstack.csi.nexgencloud.com" (it would retry and recover, but the wait avoids the noise).
+# Wait until the node plugin has registered on every node; the NFS server in Step 4 must wait for this.
 kubectl rollout status -n kube-system ds/csi-hyperstack-node --timeout=180s
 kubectl get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers[*].name'   # expect hyperstack.csi.nexgencloud.com on the workers
 ```
 
-**NFS server** (re-exports an RWO volume as `ReadWriteMany`):
+---
+
+### Step 4 — NFS server
+
+Deploy an NFS server that re-exports a Hyperstack RWO volume as `ReadWriteMany`:
 
 ```sh
 kubectl apply -f ../example/infra/demo/nfs-hyperstack.yaml
 kubectl wait --for=condition=Available deployment/nfs-server --timeout=180s
 ```
 
-**NFS CSI driver and the shared output PVC** every job references as `spec.outputPVCName`.
+---
+
+### Step 5 — NFS CSI driver and shared output PVC
+
+The NFS CSI driver and shared PVC that every job references as `spec.outputPVCName`.
 Hyperstack node images have no NFS client, so the in-tree `nfs:` volume used on GKE
 (`config/samples/pvc.yaml`) fails there with `bad option; ... you might need a
 /sbin/mount.nfs helper`. The CSI driver mounts from inside its own pod instead:
@@ -688,7 +696,11 @@ kubectl rollout status -n kube-system ds/csi-nfs-node --timeout=180s
 kubectl apply -f config/samples/pvc-nfs-csi.yaml       # NOT pvc.yaml on Hyperstack
 ```
 
-**Kubeflow Training Operator** (required for `PyTorchJob` support):
+---
+
+### Step 6 — Kubeflow Training Operator
+
+Install the Kubeflow training operator (required for `PyTorchJob` support):
 
 ```sh
 kubectl apply -k "github.com/kubeflow/training-operator/manifests/overlays/standalone?ref=v1.7.0"
@@ -697,7 +709,7 @@ kubectl wait --for=condition=Available deployment/training-operator -n kubeflow 
 
 ---
 
-### Step 3b — Monitoring: Prometheus, Grafana, Pushgateway
+### Step 7 — Monitoring: Prometheus, Grafana, Pushgateway
 
 With the CSI driver in place (the Prometheus volume comes from it):
 
@@ -706,7 +718,7 @@ make monitoring-install CLOUD=hyperstack GRAFANA_PASSWORD=<password>   # default
 kubectl -n monitoring get pods
 ```
 
-This applies the `prometheus-retain` StorageClass, installs kube-prometheus-stack and the Pushgateway into `monitoring` with `config/monitoring/values-hyperstack.yaml`, publishes the operator dashboard (`kubectl apply -k config/grafana`) and creates the ServiceMonitor (`config/monitoring/servicemonitor.yaml`) that scrapes the operator's plain-HTTP metrics Service on port 8080 — that Service is part of the Hyperstack overlay (`config/prometheus-http`), so it arrives with the operator in Step 5.
+This applies the `prometheus-retain` StorageClass, installs kube-prometheus-stack and the Pushgateway into `monitoring` with `config/monitoring/values-hyperstack.yaml`, publishes the operator dashboard (`kubectl apply -k config/grafana`) and creates the ServiceMonitor (`config/monitoring/servicemonitor.yaml`) that scrapes the operator's plain-HTTP metrics Service on port 8080 — that Service is part of the Hyperstack overlay (`config/prometheus-http`), so it arrives with the operator in Step 9.
 
 Design points, all in `config/monitoring/`:
 
@@ -726,7 +738,7 @@ make monitoring-grafana          # http://localhost:3000 → dashboard "Distribu
 
 ---
 
-### Step 4 — Configure the Hyperstack overlay
+### Step 8 — Configure the Hyperstack overlay
 
 Write the cluster ID (from Step 1) into the overlay, then create the namespace and the
 API-key Secret (read from `$HYPERSTACK_API_KEY`):
@@ -763,7 +775,7 @@ kubectl get nodes -L hyperstack.cloud/node-group-name
 
 ---
 
-### Step 5 — Build and deploy the operator
+### Step 9 — Build and deploy the operator
 
 Install the CRDs, then build, push and deploy in one step:
 
@@ -802,7 +814,7 @@ After editing `*.go` files run `make lint` and `make test` before committing.
 
 ---
 
-### Step 6 — Watch the operator
+### Step 10 — Watch the operator
 
 ```sh
 make hs-watch     # kubectl get dj -A -w
@@ -811,7 +823,7 @@ make hs-logs      # kubectl logs -f -n distributed-training-system deploy/distri
 
 Expected phase sequence: `Pending → Provisioning → Ready → Running → Collecting → Succeeded`
 
-With Step 3b in place the same run shows up in Grafana (provisioning/training seconds,
+With Step 7 (monitoring) in place the same run shows up in Grafana (provisioning/training seconds,
 nodes, cost, solver α and estimates, training metrics incl. the transfer fractions):
 
 ```sh
@@ -820,7 +832,7 @@ make monitoring-grafana
 
 ---
 
-### Step 7 — Run the GPU fine-tuning sample
+### Step 11 — Run the GPU fine-tuning sample
 
 > Day-to-day runbook for the experiment campaign (pre-flight checks, run matrix and order,
 > per-run verification, failure playbook): [`EXPERIMENTS.md`](EXPERIMENTS.md).
@@ -845,7 +857,7 @@ GPU job by accident.
 
 **Prerequisites (once per cluster)**
 
-1. Hyperstack CSI driver, NFS server, NFS CSI driver and the shared PVC from Step 3
+1. Hyperstack CSI driver, NFS server, NFS CSI driver and the shared PVC from Steps 3–6
    (`../example/infra/demo/nfs-hyperstack.yaml`, `config/samples/pvc-nfs-csi.yaml`), and the
    Kubeflow training operator.
 2. The flavor's hourly price in the machine-costs ConfigMap — needed only for
@@ -854,7 +866,7 @@ GPU job by accident.
    `hs-build-deploy` applies the ConfigMap. Without a price for the flavor in use,
    objective-mode CRs fall back to a calibration run.
 3. The node-group label (`hyperstack.cloud/node-group-name`, the built-in default; see
-   Step 4). The sample pins pods to the node group with it; a wrong label leaves the pods
+   Step 8). The sample pins pods to the node group with it; a wrong label leaves the pods
    `Pending`.
 4. For gated models only: `kubectl create secret generic hf-token-secret
    --from-literal=token=<hf_...>` and uncomment `model.hfTokenSecret`. Never commit

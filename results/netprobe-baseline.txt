@@ -1,0 +1,9 @@
+Cluster: distributed-training-4ec9eb
+Measured: 2026-12-01
+Pod-to-pod bandwidth baseline:
+  Upload:   6.78 Gbit/s
+  Download: 6.78 Gbit/s
+  Nodes: distributed-training-4ec9eb-default-2 ↔ distributed-training-4ec9eb-default-1
+
+Usage for analysis:
+  make analyze NETPROBE_GBIT=6.78

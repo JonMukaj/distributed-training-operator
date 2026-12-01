@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Bootstrap a Hyperstack cluster and the distributed-training operator, end to end.
 #
-# Automates README "Development and Deployment on Hyperstack", Steps 1-5 and 3b:
+# Automates README "Development and Deployment on Hyperstack":
 #   1  Terraform: create the cluster            (example/infra/hyperstack)
 #   2  Write kubeconfig, wait for nodes
-#   3  CSI driver, NFS server, NFS CSI, shared PVC, Kubeflow training operator
-#   3b Prometheus / Grafana / Pushgateway       (make monitoring-install)
-#   4  Hyperstack overlay: cluster ID, namespace, API-key Secret
-#   5  CRDs, manifests, build/deploy the operator
+#   3  Hyperstack CSI driver
+#   4  NFS server
+#   5  NFS CSI driver and shared PVC
+#   6  Kubeflow training operator
+#   7  Prometheus / Grafana / Pushgateway monitoring stack
+#   8  Hyperstack overlay: cluster ID, namespace, API-key Secret
+#   9  CRDs, manifests, build/deploy the operator
 #
 #
 # Usage:
@@ -16,8 +19,8 @@
 #   [IMG=jmukaj/distributed-training-operator:<tag>] script/hyperstack-bootstrap.sh
 #
 # Resume at a later step (earlier steps are skipped; each step is idempotent):
-#   START_STEP=4 script/hyperstack-bootstrap.sh     # runs steps 4 and 5 only
-#   START_STEP=3 script/hyperstack-bootstrap.sh     # runs steps 3, 3b, 4 and 5
+#   START_STEP=4 script/hyperstack-bootstrap.sh     # runs steps 4-9 only
+#   START_STEP=7 script/hyperstack-bootstrap.sh     # runs steps 7-9 only (monitoring, overlay, operator)
 #
 # Environment:
 #   HYPERSTACK_API_KEY      required; used by the operator, CSI driver and Terraform
@@ -27,8 +30,8 @@
 #                           `docker login`). Unset = deploy the image pinned in
 #                           config/manager/kustomization.yaml
 #   HYPERSTACK_GPU_FLAVOR   default n3-L40x1
-#   SKIP_MONITORING=1       skip Step 3b
-#   START_STEP=N            resume at step N (1-5, 3b is run with 3); each step is idempotent
+#   SKIP_MONITORING=1       skip Step 7 (monitoring stack)
+#   START_STEP=N            resume at step N (1-9); each step is idempotent
 #
 # Prerequisites: terraform, kubectl, helm 3, jq, curl, make, go (and docker if IMG is set),
 # a populated example/infra/hyperstack/terraform.tfvars, and the Hyperstack environment
@@ -97,12 +100,10 @@ step_cluster() {
   CLUSTER_ID="$cluster_id"
 }
 
-# step 3
-step_dependencies() {
+# step 3: Hyperstack CSI driver
+step_csi_hyperstack() {
   want 3 || return 0
   export KUBECONFIG="$KUBECONFIG_FILE"
-  cd "$OPERATOR_DIR"
-
   log "Step 3: Hyperstack CSI driver"
   helm repo add nexgencloud https://nexgencloud.github.io/csi-hyperstack --force-update
   helm repo update nexgencloud
@@ -110,29 +111,45 @@ step_dependencies() {
     --namespace kube-system --set hyperstack.apiKey="$HYPERSTACK_API_KEY"
   kubectl rollout status -n kube-system ds/csi-hyperstack-node --timeout=180s
   kubectl get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers[*].name'
+}
 
-  log "Step 3: NFS server"
+# step 4: NFS server
+step_nfs_server() {
+  want 4 || return 0
+  export KUBECONFIG="$KUBECONFIG_FILE"
+  log "Step 4: NFS server"
   kubectl apply -f "$REPO_ROOT/example/infra/demo/nfs-hyperstack.yaml"
   kubectl wait --for=condition=Available deployment/nfs-server --timeout=180s
+}
 
-  log "Step 3: NFS CSI driver and shared output PVC"
+# step 5: NFS CSI driver
+step_nfs_csi() {
+  want 5 || return 0
+  export KUBECONFIG="$KUBECONFIG_FILE"
+  cd "$OPERATOR_DIR"
+  log "Step 5: NFS CSI driver and shared output PVC"
   helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts --force-update
   helm repo update csi-driver-nfs
   helm upgrade --install csi-driver-nfs csi-driver-nfs/csi-driver-nfs --namespace kube-system
   kubectl rollout status -n kube-system ds/csi-nfs-node --timeout=180s
-  kubectl apply -f config/samples/pvc-nfs-csi.yaml
+  kubectl apply -f config/samples/pvc-nfs-csi.yaml --validate=false
+}
 
-  log "Step 3: Kubeflow training operator"
+# step 6: Kubeflow training operator
+step_kubeflow() {
+  want 6 || return 0
+  export KUBECONFIG="$KUBECONFIG_FILE"
+  log "Step 6: Kubeflow training operator"
   kubectl apply -k "github.com/kubeflow/training-operator/manifests/overlays/standalone?ref=v1.7.0"
   kubectl wait --for=condition=Available deployment/training-operator -n kubeflow --timeout=120s
 }
 
-# step 3b
+# step 7: Monitoring stack
 step_monitoring() {
-  want 3 || return 0
-  [[ "$SKIP_MONITORING" == "1" ]] && { log "Step 3b: skipped (SKIP_MONITORING=1)"; return 0; }
+  want 7 || return 0
+  [[ "$SKIP_MONITORING" == "1" ]] && { log "Step 7: skipped (SKIP_MONITORING=1)"; return 0; }
   export KUBECONFIG="$KUBECONFIG_FILE"
-  log "Step 3b: monitoring"
+  log "Step 7: Monitoring stack (Prometheus, Grafana, Pushgateway)"
   if [[ -n "$GRAFANA_PASSWORD" ]]; then
     make -C "$OPERATOR_DIR" monitoring-install CLOUD=hyperstack GRAFANA_PASSWORD="$GRAFANA_PASSWORD"
   else
@@ -141,30 +158,30 @@ step_monitoring() {
   kubectl -n monitoring get pods
 }
 
-# step 4 + 5
+# step 8 + 9
 step_operator() {
   export KUBECONFIG="$KUBECONFIG_FILE"
   cd "$OPERATOR_DIR"
 
-  if want 4; then
-    log "Step 4: configure Hyperstack overlay"
+  if want 8; then
+    log "Step 8: Hyperstack overlay configuration"
     make hs-configure HYPERSTACK_CLUSTER_ID="$CLUSTER_ID" HYPERSTACK_GPU_FLAVOR="$GPU_FLAVOR"
     make hs-init
   fi
 
-  if want 5; then
-    log "Step 5: CRDs and manifests"
+  if want 9; then
+    log "Step 9: CRDs, manifests and operator deployment"
     make manifests generate
     make install
 
     if [[ -n "$IMG" ]] && docker manifest inspect "$IMG" >/dev/null 2>&1; then
-      log "Step 5: $IMG already on the registry, deploying it without a rebuild"
+      log "Step 9: $IMG already on the registry, deploying it without a rebuild"
       make hs-deploy IMG="$IMG"
     elif [[ -n "$IMG" ]]; then
-      log "Step 5: build, push and deploy $IMG"
+      log "Step 9: build, push and deploy $IMG"
       make hs-build-deploy IMG="$IMG"
     else
-      log "Step 5: deploy (no build; image pinned in config/manager)"
+      log "Step 9: deploy (no build; image pinned in config/manager)"
       make hs-deploy
     fi
   fi
@@ -173,7 +190,10 @@ step_operator() {
 
 prepare
 step_cluster
-step_dependencies
+step_csi_hyperstack
+step_nfs_server
+step_nfs_csi
+step_kubeflow
 step_monitoring
 step_operator
 
@@ -183,8 +203,8 @@ Cluster ${CLUSTER_ID} is up with the operator deployed. No GPU node group has be
 
   export KUBECONFIG=$KUBECONFIG_FILE
   make -C $OPERATOR_DIR hs-watch          # watch DistributedTraining phases
-  make -C $OPERATOR_DIR monitoring-grafana # http://localhost:3000
+  make -C $OPERATOR_DIR monitoring-grafana # http://localhost:3000 (admin/GRAFANA_PASSWORD)
 
-Next: Step 7 in README.md (calibration runs, then the thesis series via make run-experiment EXP=...).
+Next: calibration runs, then thesis experiments via make run-experiment EXP=....
 Teardown: make -C $OPERATOR_DIR monitoring-uninstall BEFORE destroying the cluster.
 EOF

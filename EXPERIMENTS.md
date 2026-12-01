@@ -422,7 +422,7 @@ it with `kubectl apply -k config/grafana` (the sidecar picks it up within a minu
 |---|---|---|
 | pod `Pending`, *Insufficient nvidia.com/gpu* | GPU plugin not up yet on the new node | operator ≥ v3.2.0 waits for it in Provisioning; with older images just wait ~2 min |
 | *failed to extract layer … context canceled* | containerd cancels pulls that stall > ~1 min while unpacking a big layer | `v2.1.0`: wait for the kubelet's retries (2–3 attempts); fix = image `v2.2.0` (split layers) |
-| *MountVolume.SetUp failed … mount.nfs helper* | PV is the in-tree NFS one; nodes have no NFS client | use `config/samples/pvc-nfs-csi.yaml` (README Step 3) |
+| *MountVolume.SetUp failed … mount.nfs helper* | PV is the in-tree NFS one; nodes have no NFS client | use `config/samples/pvc-nfs-csi.yaml` (README Step 5) |
 | *CSINode … does not contain driver hyperstack.csi* | CSI node plugin not registered yet | transient; it retries |
 | Succeeded with *0 metrics collected*, `HistorySkipped` | reader pod landed on the node being deleted | fixed ≥ v3.1.0 (anti-affinity); on older: files are on NFS, history is lost → rerun |
 | CR gone but `dj-*` node group still in Hyperstack | deleted during Provisioning with operator < v3.3.0 | README → *Remediation — a node group the operator no longer tracks* |

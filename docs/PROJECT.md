@@ -9,6 +9,8 @@ claims, the results so far, what is done, and what to do next.
 | `EXPERIMENTS.md` | runbook for experiment days: pre-flight, run matrix and order, per-run checks, failure playbook |
 | `docs/PROJECT.md` | this file: claim, scope, results, findings, chapter plan, next steps |
 | `docs/METRICS.md` | Grafana panels and thesis figures: what each shows and how it is computed |
+| `docs/NEXT_STEPS.md` | **the ordered checklist** for the remaining runs and the thesis; tick items there, keep its Status line current |
+| `docs/advisor_note_2026-11-29.md` | draft note to the advisor: status, claim, five decisions (send with SCALING_MODELS.md and tables.md) |
 | `docs/SCALING_MODELS.md` | the two solver models explained for others: equations, inputs, the shape argument in numbers, objections |
 | `docs/THESIS_STANDARD.md` | the reference thesis (`main.pdf`): its standard, our gap list and fixes, candidate references, format checklist |
 | `script/LOCAL_TESTING.md` | run the training script on the local GPU |
@@ -76,6 +78,8 @@ jobs, and why does the single-α model fail*; the operator is the vehicle, the t
   archived `e4-n2` stays as one confirmation.
 - **The run matrix is closed** except for the four cheap additions of 2026-11-29 (`EXPERIMENTS.md` §1c: `obj-e1-smoke`,
   `e1-n1-rep`, `e1-n10-rep`, `man-e2-n2`, about $4 of GPU time). Nothing else is needed before writing.
+- **No image after v2.8.0 for the campaign** (decided 2026-11-29): within-run step-time spread is not recorded; variance is
+  reported from repeats.
 - **Future Work:** node-locality/zone scheduling, α decomposition, Pythia-1B, `/dev/shm` series, GKE-vs-Hyperstack
   performance, transport tuning for the NCCL gap (finding 11).
 
@@ -320,19 +324,24 @@ tables, figures and listings; acronyms. Appendices: A source-code link to a tagg
 
 ## 11. Next steps, in order
 
+The live checklist is `docs/NEXT_STEPS.md`; this section is the summary.
+
 1. Advisor: agree the central claim, the framing suggestion and the open points (section 2).
 2. Choose the objective runs' model. Recommendation: `scalingModel: auto` (the live test of 6.2), with Amdahl
    reported from the offline leave-one-out; set `amdahl` on `obj-e2-2pt` only if the two-point Amdahl prediction
    must be shown live.
 3. Prepare the §1c additions: the `obj-e1-smoke` CR is in the sample file (`targetTime: 10m`, checked offline: both
-   models pick 2 nodes); check that `analyze.py` and `make runlog` handle two runs at the same n in one series (the variance
-   table exists for `e2-n2`/`e2-n2-rep`; extend it to E1) and that `restore_history.py` accepts the `e1-n*-b16` names.
+   models pick 2 nodes). Confirmed 2026-11-29 on simulated archives: `analyze.py` averages the 1-node runs as the
+   baseline and fills the variance table for any series and n with two runs; `make runlog` marks `*-rep` runs as
+   `repeat`; `restore_history.py` accepts the `e1-n*-b16` names and backfills the per-step fields (dry run).
 4. Confirm operator v3.6.0 and training v2.8.0 are pushed; new cluster; then `EXPERIMENTS.md` §1 "Resuming on a
    new cluster", which now starts with `obj-e1-smoke` before any E2 run. Ask Hyperstack support about spot VMs
    without a GPU.
 5. Writing: chapters 3 and 4 can start now; chapter 2 needs the reference list of `docs/THESIS_STANDARD.md` §4
-   verified first; chapters 5 and 6 after the remaining runs. Per-step spread from `trainer_state.json` can go into
-   the per-step figures now (`analyze.py`), no GPU needed.
+   verified first; chapters 5 and 6 after the remaining runs. Within-run step-time spread is **not** in the archives:
+   `trainer_state.json` logs loss only and `transfer_profile.json` holds averages. `finetune.py` keeps the per-step list
+   (`compute_times`) but writes only its sum. **Decided 2026-11-29: no image change.** Spread and error bars come from
+   the repeats only (`e1-n1-rep`, `e1-n10-rep`, `e2-n2-rep`, the 2-node runs of `obj-e1-smoke` and `man-e2-n2`).
 
 ## 12. Environment
 
