@@ -131,13 +131,25 @@ bf16 gradients, inner loop:
 | n | fp32 (E1 fit) | bf16 predicted | predicted speedup | AllReduce share fp32 → bf16 |
 |---|---|---|---|---|
 | 2 | 6m35s | 5m24s | 1.22x | 0.46 → 0.34 (measured `e3-n2`: 1.26x, 0.52 → 0.38) |
-| 5 | 4m01s | 3m16s | 1.23x | 0.65 → 0.56 |
-| 7 | 3m20s | 2m45s | 1.21x | 0.70 → 0.63 |
+| 5 | 4m01s | 3m16s | 1.23x | 0.65 → 0.56 (measured `e3-n5` 2026-12-01: 2m54s, 1.41x, 0.64 → 0.47) |
+| 7 | 3m20s | 2m45s | 1.21x | 0.70 → 0.63 (measured `e3-n7` 2026-12-02: 2m12s, 1.50x, 0.68 → 0.51) |
 | 10 | 2m47s | 2m21s | 1.18x | 0.74 → 0.70 |
 
 The claim under test: halving the bytes shrinks only the bandwidth term, not the per-hop latency term, so the
 bf16 gain stays near 1.2x instead of growing with n. A gain that grows clearly with n (say above 1.4x at 10
 nodes) would contradict the latency term.
+
+**After `e3-n5` and `e3-n7` (2026-12-02).** The gain grows with n: 1.26x (n=2), 1.41x (n=5), 1.50x (n=7), so
+the pre-registered threshold is crossed at 7 nodes already. AllReduce time per step fell 5.37 s → 2.75 s at n=5
+and 6.34 s → 3.15 s at n=7, i.e. exactly with the bytes, where the model expected 5.55 → 3.94 s and 6.95 → 5.21 s
+because its latency term (2.32 s, 3.48 s) stays. The latency term as fitted on E1 is contradicted; the
+chapter-6.6 model comparison must test a bandwidth-only model with n-dependent effective bandwidth against E1 and
+E3 together. Details in `results/e3-n5/notes.txt` and `results/e3-n7/notes.txt`; `e3-n10` completes the series.
+Note for every bf16 run on the
+pushed `v2.8.0`: that image was built before the fix that scales the probe expectation to bf16 bytes, so its
+profile says `allreduce_timing_check: suspect` with a ratio near 0.5. The timers and bytes are right (coverage 1.0,
+bytes exactly half of the fp32 run); `analyze.py` rescues these runs (`probe_ratio_corrected`). Do not rebuild the
+image for this.
 
 Before steps 4 and 7 set each `targetTime` from the measured history, not from the
 provisional value in the file:
@@ -305,7 +317,7 @@ kubectl get distributedtraininghistories -o custom-columns='NAME:.metadata.name,
 | metrics were collected | Succeeded event | *"N metrics collected"* with N > 0 — **not** *"0 metrics collected"* |
 | history written | events | no `HistorySkipped`; a new `djh-<name>-…` entry exists |
 | fractions sane | `transfer_profile.json` | `dataloader_timed: true`, `compute_excludes_allreduce: true`; `compute + allreduce + dataload` ≈ 0.95–1 (remainder = Trainer bookkeeping). A sum near 1.4 means an image older than v2.6.0 |
-| **AllReduce timer verified** (multi-node) | `transfer_profile.json` | `allreduce_timing: cuda_events` and `allreduce_timing_check: ok` (hook time per step within 0.5 to 2 times the blocking probe, `allreduce_vs_probe_ratio` between about 0.7 and 1.4; the first real 2-node run gave 0.79, the probe being the slower of the two). `allreduce_bandwidth_MBs` must be below the link rate (~400 to 1000 MB/s here; `make netprobe`). **A bandwidth in GB/s means the timer measured kernel launch: discard the run's fractions.** Cross-check with the step times: AllReduce per step is about `avg_step_s(n) − avg_step_s(1)` |
+| **AllReduce timer verified** (multi-node) | `transfer_profile.json` | `allreduce_timing: cuda_events` and `allreduce_timing_check: ok` (hook time per step within 0.5 to 2 times the blocking probe, `allreduce_vs_probe_ratio` between about 0.7 and 1.4; the first real 2-node run gave 0.79, the probe being the slower of the two; **bf16 runs on the pushed `v2.8.0` show `suspect` with a ratio near 0.5 because that build compares against an fp32 expectation: double the ratio, see §1 after `e3-n5`**). `allreduce_bandwidth_MBs` must be below the link rate (~400 to 1000 MB/s here; `make netprobe`). **A bandwidth in GB/s means the timer measured kernel launch: discard the run's fractions.** Cross-check with the step times: AllReduce per step is about `avg_step_s(n) − avg_step_s(1)` |
 | instrumentation covers every gradient byte | `transfer_profile.json` | `hook_installed: true` and `hook_coverage: 1.0` on multi-node runs; `false`/`null` at 1 node |
 | gradient size is what the model implies | `grad_size_bytes` | full FT Pythia-410M ≈ 1.6 GB (405M × 4 B); LoRA smol_llama ≈ 369 kB |
 | time attribution | `trainingTime` vs `train_runtime` | gap ≈ model load + eval + save (~1–2 min); a gap of 4–5 min means image pull / GPU lag leaked in (old operator) |

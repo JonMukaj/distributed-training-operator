@@ -1,2 +1,2 @@
 objective run,n,cost $,naive run,naive n,naive cost $,saving $,saving %,training,naive training
-distributedtraining-llm-gpu-obj-3,2,0.35,"distributedtraining-llm-gpu-2 (largest measured, not maxNodes); same n, no saving possible",2,0.39,-,-,3m33s,3m36s
+obj-e1-smoke,2,0.56,e1-n10-b16,10,2.65,2.09,79%,8m55s,4m39s

@@ -277,6 +277,9 @@ class CommModel:
         p0 = es[0]["prof"]
         self.per_node = p0["batch_size"] * p0["gradient_accumulation_steps"]
         self.grad_bytes = p0["grad_size_bytes"]
+        # Wire dtype of the fitted series (one hash, one dtype): the default for predictions of the same series,
+        # so a bf16 series is not predicted with fp32 bytes. predict_from_others() passes the dtype explicitly.
+        self.dtype = es[0].get("dtype", "fp32")
         self.w = avg([e["W"] for e in es])
         ser = lambda xs: [e["T"] - e["inner"] for e in xs]
         multi = [e for e in es if e["nodes"] > 1]
@@ -311,18 +314,18 @@ class CommModel:
     def bandwidth_mbs(self):
         return 1e3 / self.inv_b if self.inv_b else float("nan")
 
-    def ar(self, n, dtype="fp32"):
+    def ar(self, n, dtype=None):
         if n <= 1:
             return 0.0
         if self.inv_b is None:
             raise ValueError("no multi-node run to fit the network on")
-        hops, gb = _x(n, self.grad_bytes * WIRE_FACTOR.get(dtype, 1.0))
+        hops, gb = _x(n, self.grad_bytes * WIRE_FACTOR.get(dtype or self.dtype, 1.0))
         return hops * self.L + gb * self.inv_b
 
-    def step(self, n, dtype="fp32"):
+    def step(self, n, dtype=None):
         return self.c + self.d + self.ar(n, dtype)
 
-    def inner(self, n, dtype="fp32"):
+    def inner(self, n, dtype=None):
         return self.w / (self.per_node * n) * self.step(n, dtype)
 
     def serial(self, n):
@@ -332,7 +335,7 @@ class CommModel:
             return self.serial_multi
         return self.serial_single if self.serial_single is not None else self.serial_multi
 
-    def t(self, n, dtype="fp32"):
+    def t(self, n, dtype=None):
         return self.serial(n) + self.inner(n, dtype)
 
     def describe(self):
@@ -478,16 +481,36 @@ def main():
     m = Model(es)
     print(f"fit on n={m.ns} ({len(es)} entries): alpha={m.alpha:.3f}  p/node={m.p_base:.2f} samples/s  "
           f"W={m.w:.0f}  avg provisioning={fmt(m.t_prov)}")
-    print(f"{'n':>3} {'eta':>6} {'pred train':>11} {'pred cost':>10} {'measured':>10}")
+    # The operator's communication-aware model (solver_comm.go, chosen by scalingModel auto when the series
+    # carries per-step fields): series = this hash, network = every multi-node run of the same machine type
+    # among the loaded entries (any hash, bf16 runs with halved bytes), like estimateCommModel().
+    cm, cm_err = None, ""
+    try:
+        machine = es[0].get("machine")
+        net = [e for e in entries if e.get("machine") == machine and e["nodes"] > 1 and _instrumented(e)]
+        cm = CommModel(es, net_entries=net)
+        print(f"comm-aware: {cm.describe()}  network from {len(cm.net_runs)} runs: {cm.net_runs}")
+    except (ValueError, ZeroDivisionError) as err:
+        cm_err = str(err)
+        print(f"comm-aware: not available ({cm_err}); the operator would fall back to Amdahl")
+    ct = lambda n: fmt(cm.t(n)) if cm else "-"
+    print(f"{'n':>3} {'eta':>6} {'Amdahl':>11} {'pred cost':>10} {'comm-aware':>11} {'measured':>10}")
     for n in range(1, a.max_nodes + 1):
         got = [e["T"] for e in es if e["nodes"] == n]
-        print(f"{n:>3} {eta(n, m.alpha):>6.2f} {fmt(m.t(n)):>11} {'$%.2f' % m.cost(n, a.cost):>10} "
+        print(f"{n:>3} {eta(n, m.alpha):>6.2f} {fmt(m.t(n)):>11} {'$%.2f' % m.cost(n, a.cost):>10} {ct(n):>11} "
               f"{fmt(sum(got) / len(got)) if got else '-':>10}")
     if a.target:
         tgt = duration_seconds(a.target)
         n = m.pick(tgt, a.max_nodes)
         note = "" if m.t(n) <= tgt else "  (target unreachable: solver falls back to maxNodes)"
-        print(f"targetTime {a.target}: solver picks n={n}, predicted {fmt(m.t(n))}, ${m.cost(n, a.cost):.2f}{note}")
+        print(f"targetTime {a.target}: Amdahl picks n={n}, predicted {fmt(m.t(n))}, ${m.cost(n, a.cost):.2f}{note}")
+        if cm:
+            # smallest n in [2, maxNodes] whose predicted training time meets the target, else maxNodes
+            n2 = next((k for k in range(2, a.max_nodes + 1) if cm.t(k) <= tgt), a.max_nodes)
+            cost = a.cost * n2 * (cm.t(n2) + m.t_prov) / 3600.0
+            note = "" if cm.t(n2) <= tgt else "  (target unreachable: solver falls back to maxNodes)"
+            print(f"targetTime {a.target}: comm-aware picks n={n2}, predicted {fmt(cm.t(n2))}, ${cost:.2f}{note}"
+                  f"  (the operator uses this model when scalingModel is auto and the series has per-step fields)")
 
 
 if __name__ == "__main__":

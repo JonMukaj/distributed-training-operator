@@ -1507,7 +1507,7 @@ spec:
     machineType: n3-A100x1-spot # n3-L40x1
     nodePoolName: dj-oe2-mid
   objective:                         # no explicit topology: the solver resolves it
-    targetTime: "12m"   # PROVISIONAL - set with script/solver_whatif.py, see header
+    targetTime: "6m"   # PROVISIONAL - set with script/solver_whatif.py, see header
     maxNodes: 10
   outputPVCName: distributed-training-output-pvc
   model:

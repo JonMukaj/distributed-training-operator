@@ -1,0 +1,153 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"training.distributedtraining.io/v1","kind":"DistributedTraining","metadata":{"annotations":{},"labels":{"experiment":"dbc-n1","series":"dbc"},"name":"dbc-n1-pythia410m","namespace":"default"},"spec":{"backend":"pytorch","dataset":{"name":"synthetic/dataload-delay-400ms","split":"train"},"hardware":{"machineType":"n3-A100x1-spot","nodePoolName":"dj-dbc-n1","type":"gpu"},"model":{"name":"EleutherAI/pythia-410m","trainingScript":"/workspace/scripts/finetune.py"},"optimization":{"lora":{"enabled":false},"mixedPrecision":"bf16"},"outputPVCName":"distributed-training-output-pvc","pytorchSpec":{"command":["torchrun","--nproc_per_node=1","--nnodes=$(WORLD_SIZE)","--node_rank=$(RANK)","--master_addr=$(MASTER_ADDR)","--master_port=23456","/workspace/scripts/finetune.py","--model_name_or_path=EleutherAI/pythia-410m","--output_dir=/mnt/output/checkpoints","--dataset_name=synthetic","--synthetic_samples=50000","--synthetic_seq_len=512","--validation_split_percentage=0.2","--max_train_samples=7680","--max_eval_samples=1000","--use_lora=false","--per_device_train_batch_size=16","--per_device_eval_batch_size=8","--learning_rate=2e-5","--num_train_epochs=1","--max_steps=-1","--gradient_accumulation_steps=16","--max_grad_norm=1.0","--warmup_ratio=0.1","--logging_steps=5","--save_strategy=no","--overwrite_output_dir=True","--do_train=True","--do_eval=True","--bf16=True","--ddp_backend=nccl","--ddp_find_unused_parameters=False","--dataloader_num_workers=0","--report_to=none","--profile_warmup_steps=3","--dataload_delay_ms=400"],"env":[{"name":"HF_HOME","value":"/mnt/output/hf-cache"},{"name":"HF_HUB_DISABLE_XET","value":"1"},{"name":"NCCL_DEBUG","value":"INFO"}],"image":"jmukaj/gpu-fine-tuner-hf:v2.8.0","resources":{"limits":{"cpu":"8","memory":"24Gi","nvidia.com/gpu":"1"},"requests":{"cpu":"8","memory":"24Gi"}}},"topology":{"nodes":1,"processesPerNode":1},"training":{"batchSize":16,"ddpBackend":"nccl","epochs":1,"gradAccumulationSteps":16,"learningRate":"2e-5","maxSteps":-1}}}
+  creationTimestamp: "2026-12-01T23:58:26Z"
+  finalizers:
+  - training.distributedtraining.io/cleanup
+  generation: 1
+  labels:
+    experiment: dbc-n1
+    series: dbc
+  name: dbc-n1-pythia410m
+  namespace: default
+  resourceVersion: "55922"
+  uid: 900c8f99-950f-4268-a708-e6dcd62a0d5d
+spec:
+  backend: pytorch
+  dataset:
+    name: synthetic/dataload-delay-400ms
+    split: train
+  hardware:
+    gpuCount: 1
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-dbc-n1
+    type: gpu
+  model:
+    cacheDir: /mnt/output/hf-cache
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  optimization:
+    lora:
+      alpha: 8
+      dropout: "0.1"
+      enabled: false
+      rank: 4
+    mixedPrecision: bf16
+  outputPVCName: distributed-training-output-pvc
+  pytorchSpec:
+    command:
+    - torchrun
+    - --nproc_per_node=1
+    - --nnodes=$(WORLD_SIZE)
+    - --node_rank=$(RANK)
+    - --master_addr=$(MASTER_ADDR)
+    - --master_port=23456
+    - /workspace/scripts/finetune.py
+    - --model_name_or_path=EleutherAI/pythia-410m
+    - --output_dir=/mnt/output/checkpoints
+    - --dataset_name=synthetic
+    - --synthetic_samples=50000
+    - --synthetic_seq_len=512
+    - --validation_split_percentage=0.2
+    - --max_train_samples=7680
+    - --max_eval_samples=1000
+    - --use_lora=false
+    - --per_device_train_batch_size=16
+    - --per_device_eval_batch_size=8
+    - --learning_rate=2e-5
+    - --num_train_epochs=1
+    - --max_steps=-1
+    - --gradient_accumulation_steps=16
+    - --max_grad_norm=1.0
+    - --warmup_ratio=0.1
+    - --logging_steps=5
+    - --save_strategy=no
+    - --overwrite_output_dir=True
+    - --do_train=True
+    - --do_eval=True
+    - --bf16=True
+    - --ddp_backend=nccl
+    - --ddp_find_unused_parameters=False
+    - --dataloader_num_workers=0
+    - --report_to=none
+    - --profile_warmup_steps=3
+    - --dataload_delay_ms=400
+    env:
+    - name: HF_HOME
+      value: /mnt/output/hf-cache
+    - name: HF_HUB_DISABLE_XET
+      value: "1"
+    - name: NCCL_DEBUG
+      value: INFO
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    masterReplicas: 1
+    resources:
+      limits:
+        cpu: "8"
+        memory: 24Gi
+        nvidia.com/gpu: "1"
+      requests:
+        cpu: "8"
+        memory: 24Gi
+  restartPolicy: Never
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  training:
+    batchSize: 16
+    ddpBackend: nccl
+    epochs: 1
+    gradAccumulationSteps: 16
+    learningRate: "2e-5"
+    loggingSteps: 10
+    maxSteps: -1
+    saveStrategy: epoch
+    saveTotalLimit: 2
+    validationSplit: "0.2"
+    warmupSteps: 0
+status:
+  finishTime: "2026-12-02T00:13:36Z"
+  gkeOperationID: delete:1648
+  jobName: pj-dbc-n1-pythia410m
+  message: job complete — 25 metrics collected
+  nodeCleanupStartedAt: "2026-12-02T00:13:57Z"
+  phase: Succeeded
+  provisioningStartTime: "2026-12-01T23:58:46Z"
+  results:
+    bottleneck: data-bound
+    bottleneckMargin: "0.279"
+    collectionTime: 6s
+    estimatedCostUSD: "0.2313"
+    metrics:
+      allreduceBandwidthMBs: "0.0000"
+      allreduceFraction: "0.000000"
+      checkpointSizeBytes: "1624949438"
+      computeFraction: "0.320882"
+      dataloadFraction: "0.679050"
+      gradCommDtype: fp32
+      gradSizeBytes: "1621336064"
+      loss: "10.8628"
+      nfsReadBandwidthMBs: "0.0046"
+      nfsReadBytes: "798720"
+      nfsServerReadBandwidthMBs: "0.0046"
+      nfsServerReadBytes: "798720"
+      nfsServerWriteBytes: "1624940791"
+      nfsWriteBandwidthMBs: "6.2979"
+      nfsWriteBytes: "1624961024"
+      perplexity: "52197.6114"
+      samplesPerNodeStep: "256"
+      samplesPerSecond: "26.7120"
+      stepAllreduceSeconds: "0.000000"
+      stepComputeSeconds: "3.066402"
+      stepDataloadSeconds: "6.489127"
+      totalAllreduceBytes: "0"
+      totalAllreduceSeconds: "0.0000"
+      totalSamples: "7680"
+      trainRuntimeSeconds: "287.510"
+    provisioningTime: 6m44s
+    trainingTime: 6m7s
+  startTime: "2026-12-01T23:58:26Z"
+  trainingStartTime: "2026-12-02T00:06:56Z"

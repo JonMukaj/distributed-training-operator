@@ -1,2 +1,2 @@
 run,target,predicted n,actual n,predicted training,actual training,signed error,abs error,target met,predicted cost $,actual cost $ (incl. provisioning)
-distributedtraining-llm-gpu-obj-3,10m00s,2,2,3m36s,3m33s,+1.4%,1.4%,yes,0.38,0.35
+obj-e1-smoke,10m00s,2,2,8m11s,8m55s,-8.2%,8.2%,yes,0.58,0.56

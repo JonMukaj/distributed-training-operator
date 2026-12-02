@@ -153,13 +153,33 @@ def load_runs(results, include_warmups=False):
     return runs
 
 
+def probe_ratio_corrected(tp):
+    """The bf16 runs of training image v2.8.0 as pushed (built 2026-11-27 10:40, before the fix in finetune.py)
+    compare the measured AllReduce time with a probe expectation computed for fp32 bytes, so a bf16 exchange that
+    really halves the time is flagged "suspect" (ratio ~0.47 at n=5). Return the ratio against the bf16 expectation
+    when that rescue applies and passes the same 0.5-2.0 band, else None (the "suspect" verdict stands)."""
+    if tp.get("grad_comm_dtype") != "bf16":
+        return None
+    ratio, expected, probe_s, grad = (tp.get(k) for k in
+                                      ("allreduce_vs_probe_ratio", "allreduce_expected_s_per_step",
+                                       "allreduce_probe_s", "grad_size_bytes"))
+    if not (ratio and expected and probe_s and grad):
+        return None
+    probe_bytes = min(256 * 2**20, int(grad))                   # probe_allreduce(): min(probe_mib, grad_bytes), fp32
+    fp32_expected = probe_s * grad / probe_bytes
+    if abs(expected - fp32_expected) > 0.01 * fp32_expected:    # already scaled to bf16: nothing to rescue
+        return None
+    corrected = ratio * 2.0                                      # bf16 sends half the bytes of the fp32 probe
+    return corrected if 0.5 <= corrected <= 2.0 else None
+
+
 def ar_invalid_reason(n, tp, bw_mbs):
     """Why this run's AllReduce fraction / bandwidth / class must not be used, or "" if it may be."""
     if n < 2:
         return ""
     if "allreduce_timing" not in tp:
         return "AllReduce timer predates the CUDA-event fix"
-    if tp.get("allreduce_timing_check") == "suspect":
+    if tp.get("allreduce_timing_check") == "suspect" and probe_ratio_corrected(tp) is None:
         return "AllReduce timer disagrees with the in-run probe"
     if bw_mbs is not None and bw_mbs > MAX_PLAUSIBLE_MBS:
         return f"AllReduce bandwidth {bw_mbs:.0f} MB/s exceeds the link"

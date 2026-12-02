@@ -1,10 +1,20 @@
 run,n,compute,allreduce,dataload,class (recomputed),margin,class (operator status),agree
+dbc-n1,1,0.321,0.000,0.679,data-bound,0.279,data-bound,yes
 e1-n1-b16,1,0.986,0.000,0.014,compute-bound,0.386,compute-bound,yes
+e1-n1-rep,1,0.979,0.000,0.021,compute-bound,0.379,compute-bound,yes
 e1-n2-b16,2,0.476,0.516,0.008,communication-bound,0.124,communication-bound,yes
+obj-e1-smoke,2,0.477,0.512,0.011,communication-bound,0.123,communication-bound,yes
 e1-n5-b16,5,0.355,0.636,0.008,communication-bound,0.245,communication-bound,yes
 e1-n7-b16,7,0.317,0.677,0.006,communication-bound,0.283,communication-bound,yes
 e1-n10-b16,10,0.241,0.753,0.006,communication-bound,0.359,communication-bound,yes
 e2-n1,1,0.985,0.000,0.015,compute-bound,0.385,compute-bound,yes
-e2-n2,2,0.475,0.514,0.011,communication-bound,0.125,communication-bound,yes
+e2-n1-warmup2,1,0.979,0.000,0.020,compute-bound,0.379,compute-bound,yes
+e2-n2,2,0.476,0.516,0.008,communication-bound,0.124,communication-bound,yes
+e2-n2-cold,2,0.475,0.514,0.011,communication-bound,0.125,communication-bound,yes
+e2-n2-rep,2,0.474,0.517,0.009,communication-bound,0.126,communication-bound,yes
+e2-n5,5,0.338,0.656,0.006,communication-bound,0.262,communication-bound,yes
+e2-n7,7,0.297,0.697,0.006,communication-bound,0.303,communication-bound,yes
 e3-n2,2,0.606,0.379,0.015,compute-bound,0.006 (borderline),compute-bound,yes
+e3-n5,5,0.523,0.468,0.009,communication-bound,0.077,communication-bound,yes
+e3-n7,7,0.480,0.508,0.012,communication-bound,0.120,communication-bound,yes
 e4-n2,2,0.604,0.381,0.015,compute-bound,0.004 (borderline),compute-bound,yes

@@ -1,8 +1,16 @@
 run,metric,pods,mean,max
+dbc-n1,GPU busy time,1,33.5,99.0
+dbc-n1,Tensor core activity,1,7.7,11.2
+dbc-n1,Power,1,177.2,345.7
+dbc-n1,Framebuffer used,1,19.3,21.1
 e1-n1-b16,GPU busy time,1,87.5,99.0
 e1-n1-b16,Tensor core activity,1,28.2,33.7
 e1-n1-b16,Power,1,279.3,321.5
 e1-n1-b16,Framebuffer used,1,19.2,21.1
+e1-n1-rep,GPU busy time,1,76.6,99.0
+e1-n1-rep,Tensor core activity,1,27.4,33.6
+e1-n1-rep,Power,1,256.5,313.6
+e1-n1-rep,Framebuffer used,1,18.7,21.1
 e1-n10-b16,GPU busy time,10,58.0,100.0
 e1-n10-b16,Tensor core activity,10,4.0,9.9
 e1-n10-b16,Power,10,122.0,318.3
@@ -23,15 +31,43 @@ e2-n1,GPU busy time,1,88.9,98.0
 e2-n1,Tensor core activity,1,28.0,33.8
 e2-n1,Power,1,265.3,325.7
 e2-n1,Framebuffer used,1,19.2,21.1
-e2-n2,GPU busy time,2,64.1,100.0
-e2-n2,Tensor core activity,2,9.1,17.0
-e2-n2,Power,2,158.9,325.4
-e2-n2,Framebuffer used,2,14.6,22.5
+e2-n2,GPU busy time,2,65.5,100.0
+e2-n2,Tensor core activity,2,9.6,17.0
+e2-n2,Power,2,155.7,331.2
+e2-n2,Framebuffer used,2,14.9,22.5
+e2-n2-cold,GPU busy time,2,64.1,100.0
+e2-n2-cold,Tensor core activity,2,9.1,17.0
+e2-n2-cold,Power,2,158.9,325.4
+e2-n2-cold,Framebuffer used,2,14.6,22.5
+e2-n2-rep,GPU busy time,2,77.2,100.0
+e2-n2-rep,Tensor core activity,2,11.4,17.0
+e2-n2-rep,Power,2,178.7,327.8
+e2-n2-rep,Framebuffer used,2,18.4,22.5
+e2-n5,GPU busy time,5,63.8,100.0
+e2-n5,Tensor core activity,5,6.3,13.4
+e2-n5,Power,5,144.7,328.5
+e2-n5,Framebuffer used,5,15.3,22.5
+e2-n7,GPU busy time,7,58.3,100.0
+e2-n7,Tensor core activity,7,5.1,11.7
+e2-n7,Power,7,127.5,326.2
+e2-n7,Framebuffer used,7,14.0,22.5
 e3-n2,GPU busy time,2,75.1,100.0
 e3-n2,Tensor core activity,2,14.7,22.1
 e3-n2,Power,2,203.6,326.5
 e3-n2,Framebuffer used,2,17.2,22.5
+e3-n5,GPU busy time,5,56.7,100.0
+e3-n5,Tensor core activity,5,7.4,18.5
+e3-n5,Power,5,168.0,324.6
+e3-n5,Framebuffer used,5,12.9,22.5
+e3-n7,GPU busy time,7,51.5,100.0
+e3-n7,Tensor core activity,7,6.0,17.0
+e3-n7,Power,7,126.6,318.0
+e3-n7,Framebuffer used,7,11.1,22.5
 e4-n2,GPU busy time,2,71.7,100.0
 e4-n2,Tensor core activity,2,14.2,21.8
 e4-n2,Power,2,208.4,334.5
 e4-n2,Framebuffer used,2,16.4,22.5
+obj-e1-smoke,GPU busy time,2,73.1,100.0
+obj-e1-smoke,Tensor core activity,2,11.9,16.7
+obj-e1-smoke,Power,2,175.2,338.9
+obj-e1-smoke,Framebuffer used,2,17.7,22.5

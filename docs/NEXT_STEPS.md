@@ -1,81 +1,130 @@
 # Next steps: experiments and thesis
 
-Written 2026-11-29. The ordered checklist for finishing the measurements and writing the thesis. Tick items as
-they are done and keep the **Status** line current; a fresh session reads this file after `docs/PROJECT.md`.
-Commands run from `operator/` with `KUBECONFIG` set. Details: `EXPERIMENTS.md` (runbook), `README.md` (setup),
-`docs/THESIS_STANDARD.md` (what the thesis must meet), `docs/SCALING_MODELS.md` (the two models).
+Written 2026-11-29, updated 2026-12-02 after cluster day 2. The ordered checklist for finishing the measurements
+and writing the thesis. Tick items as they are done and keep the **Status** line current; a fresh session reads this
+file after `docs/PROJECT.md`. Commands run from `operator/` with `KUBECONFIG` set. Details: `EXPERIMENTS.md`
+(runbook), `README.md` (setup), `docs/THESIS_STANDARD.md` (what the thesis must meet), `docs/SCALING_MODELS.md`
+(the two models).
 
-**Status (update me):** cluster destroyed; images operator v3.6.0 and training v2.8.0 pushed; HEAD `63f994a` plus
-uncommitted doc edits; advisor note drafted, not sent. Next action: A1.
+**Status (update me):** cluster `distributed-training-1366e9` is up, kubeconfig
+`example/infra/hyperstack/kubeconfig.yaml`, no job running, no `dj-` node group. Done on the cluster: obj-e1-smoke,
+e2-n2 (cold copy kept as e2-n2-cold), e2-n5, e2-n7, e2-n2-rep, e3-n5, e3-n7, e1-n1-rep, dbc-n1. The first
+obj-e2-mid attempt was aborted (it resolved to 7 nodes because the cold e2-n2 history entry had been restored; entry
+deleted since); the second attempt failed at node-pool creation with Hyperstack "Cluster is reconciling" (the
+previous node group was still being deleted). HEAD `63f994a` plus uncommitted work: docs, `EXPERIMENTS.md`,
+`script/analysis/analyze.py`, `script/solver_whatif.py`, `results/`, `analysis_out/`. Next action: C3 below.
 
 Decisions that this plan rests on (do not reopen without the user): Hyperstack only; one model (Pythia-410M); the
-run matrix of `EXPERIMENTS.md` §1 and §1c; no training image after v2.8.0; variance from repeats only.
+run matrix of `EXPERIMENTS.md` §1 and §1c; no training image after v2.8.0, also not for the bf16 "suspect" false
+alarm (`EXPERIMENTS.md` §1, after the E3 table); variance from repeats only; E3 entries (including e3-n2) stay in
+the history, they feed the network fit by design.
 
 ---
 
-## Part A. Before the cluster
-- [X ] **A3. Pre-flight in the repo:** `operator/config/manager/kustomization.yaml` pins `v3.6.0`; every non-E1 CR in
-  the sample file uses `gpu-fine-tuner-hf:v2.8.0`; both tags visible on Docker Hub; `HYPERSTACK_API_KEY` exported.
+## Lessons from day 2 (read before touching the cluster)
 
-## Part B. Cluster day 1: bring-up, smoke test, start of E2
+- **Restore with `ONLY=`, never bare.** A bare `make restore-history` brought back the warm-up entry
+  (e2-n1-warmup2), the cold e2-n2 and e4-n2. Delete what the plan excludes.
+- **List the live history before every objective run** and put the list into that run's `notes.txt`:
+  `kubectl get djh -o custom-columns='NAME:.metadata.name,N:.spec.nodes,T:.spec.trainingSeconds,INNER:.spec.innerSeconds,DTYPE:.spec.gradCommDtype,HASH:.metadata.labels.config-hash'`
+- **Reproduce the pick offline first**, with exactly that list:
+  `script/venv/bin/python ../script/solver_whatif.py --hash <prefix> --cost 1.08 --target <T> --only <live runs>`.
+  The `--target` output now shows the communication-aware pick (the model the operator uses) next to Amdahl; on
+  day 2 it reproduced the operator to the second once the live list was right.
+- **After any node-group deletion wait until the console shows the cluster Active** before applying the next CR.
+  Hyperstack answers "Cluster <id> is reconciling" (HTTP 400) meanwhile and the operator marks the CR Failed
+  (no retry, `phases.go` setFailed). Recovery: `kubectl delete dj <name>`, wait, re-apply with the same pool name.
+- **bf16 runs on the pushed v2.8.0 report `allreduce_timing_check: suspect`** (ratio near 0.5): false alarm, the
+  timers are right, `analyze.py` rescues them. Do not rebuild the image.
 
-- [ ] **B1. Create the cluster** (`README.md` → Bootstrap): `IMG=<operator image:tag> script/hyperstack-bootstrap.sh`;
-  then write the kubeconfig and `export KUBECONFIG`. Update `HYPERSTACK_CLUSTER_ID` in the overlay if the script did
-  not (`make hs-configure`). Apply the machine-costs ConfigMap.
-- [ ] **B2. Pre-flight table** of `EXPERIMENTS.md` §0: operator image, storage Bound, monitoring Running, Prometheus
-  target UP, costs ConfigMap, no leftover node groups. `make netprobe` on the base workers; write the Gbit/s into
-  `results/netprobe-<date>.txt` (used by `make analyze NETPROBE_GBIT=`).
-- [ ] **B3. Warm-up:** `make run-experiment EXP=e2-n1` → archive as `RUN=e2-n1-warmup2` → delete its history entry
-  (`kubectl get distributedtraininghistories`, delete the newest). Not a measurement.
-- [ ] **B4. Restore history:** `make restore-history ONLY="e2-n1 e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16"`.
-  Check: E2 hash holds n=1 only; E1 hash holds 1, 2, 5, 7, 10 with per-step fields
-  (`kubectl get djh -o custom-columns=...` as in §3).
-- [ ] **B5. `obj-e1-smoke`** (`EXPERIMENTS.md` §1c). Gate: `ScalingModel` event says `communication`. If `amdahl`,
-  stop, read the reason in the event (`docs/SCALING_MODELS.md` §3), fix, delete the run's history entry, rerun.
-  Archive as `obj-e1-smoke`; `make gpu-metrics RUN=obj-e1-smoke`; `make runlog`.
-- [ ] **B6. Stock check** in the console for ten `n3-A100x1-spot` nodes.
-- [ ] **B7. `e2-n10`** (naive baseline). Archive, gpu-metrics, runlog. A `GPUMissing` event means the run failed fast:
-  note the node in `notes.txt`, re-apply.
-- [ ] **B8. `obj-e2-2pt`:** first `python3 ../script/solver_whatif.py --hash <e2 hash> --subset 1,10 --target <T>`; write
-  target, predicted time and cost into `results/obj-e2-2pt/notes.txt` **before** applying; then run, archive,
-  runlog. Verify `status.resolvedTopology` and the `Solver`/`ScalingModel` events are in the archived `cr.yaml`.
-- [ ] **B9. End of day:** `kubectl get dj -A`, `kubectl get nodes | grep dj-`, console node groups = `default` only.
+## Part A. Before the cluster (done)
+- [x] A3. Pre-flight in the repo.
 
-## Part C. Cluster day 2: rest of E2, objective runs, repeats, E3, control
+## Part B. Cluster day 1 (done except the stock-dependent runs, moved to Part C)
+- [x] B1 cluster created. [x] B2 netprobe 6.78 Gbit/s (`results/netprobe-baseline.txt`). [x] B3 warm-up
+  `e2-n1-warmup2`. [x] B4 restore. [x] B5 `obj-e1-smoke` (ScalingModel = communication, picked 2).
+- B6-B9 (10-node stock, `e2-n10`, `obj-e2-2pt`) → C6 below.
 
-Order matters up to C6 (it fixes the history each objective run sees). After C6 any order.
+## Part C. Remaining cluster runs (day 3)
 
-- [ ] **C1.** Rename `results/e2-n2` → `results/e2-n2-cold` (keep; its inner loop and profile are valid). Run `e2-n2`.
-- [ ] **C2.** `e2-n5`, then `e2-n7`. History now holds all five E2 node counts.
-- [ ] **C3.** `obj-e2-tight` (expect pick 10) and **C4.** `obj-e2-mid` (an unmeasured count): set each `targetTime` with
-  `solver_whatif.py --hash <e2 hash> --target <T>` and record the prediction first.
-- [ ] **C5.** `e2-n2-rep` (variance; replaces the cold `e2-n2` wall clock in the history). While it runs:
-  `kubectl get pytorchjob <name> -o yaml > results/man-e2-n2/pytorchjob-template.yaml` for C6.
-- [ ] **C6. `man-e2-n2`** (manual baseline, `EXPERIMENTS.md` §1c): node group by hand in the console (name without
-  `dj-`), bare PyTorchJob from the saved template with owner references and operator labels removed, results via
-  `kubectl cp`, node group deleted by hand, NotReady Node objects deleted. Timestamp every step; count commands and
-  console actions; `notes.txt` + `all_results.json` + `transfer_profile.json` into `results/man-e2-n2/`.
-- [ ] **C7.** `dbc-n1` (data-bound control). Gate: profile data load ≈ 6.4 s per step, class `data-bound`.
-- [ ] **C8.** `e3-n5`, `e3-n7`, `e3-n10` (bf16). Compare each with the prediction table in `EXPERIMENTS.md` §1 the same
-  day; write the comparison into `notes.txt`.
-- [ ] **C9.** `e1-n1-rep`, `e1-n10-rep`.
-- [ ] **C10. Before teardown:** every run has `results/<RUN>/` with `cr.yaml`, `history.yaml`, `transfer_profile.json`,
-  `all_results.json`, `gpu_metrics.json`; `make runlog`; `make prometheus-snapshot`; `make analyze
-  NETPROBE_GBIT=<B2 value>`; look at every figure. Then `make monitoring-uninstall` and `terraform destroy`.
-- [ ] **C11. Commit** `results/`, `analysis_out/`, notes.
+Done: [x] C1 `e2-n2` (cold copy renamed `e2-n2-cold`). [x] C2 `e2-n5`, `e2-n7`. [x] C5 `e2-n2-rep`.
+[x] C7 `dbc-n1` (data-bound, 6.49 s data load per step). [x] C8 `e3-n5`, `e3-n7` (notes written; gain 1.41x and
+1.50x, pre-registered threshold crossed, see `EXPERIMENTS.md` §1). [x] C9 `e1-n1-rep`.
 
-If stock or budget cuts the day short, the priority order is: C1-C5 (chapter 5 depends on them), C8, C6, C7, C9.
+Order: C3 first (needs only 6 nodes), then C4, C5; C6 and C7 when 10 nodes are in stock.
+
+- [ ] **C3. `obj-e2-mid`** (6 nodes expected).
+  1. Console: cluster Active, no `dj-` node group left; `kubectl get dj` shows no obj-e2-mid CR (delete a Failed one).
+  2. Live history must be exactly these 16 runs: E1 `e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16 e1-n1-rep
+     obj-e1-smoke`; E2 `e2-n1 e2-n2 e2-n2-rep e2-n5 e2-n7`; E3 `e3-n2 e3-n5 e3-n7`; `dbc-n1`. Commands (repo root,
+     `export KUBECONFIG=$PWD/example/infra/hyperstack/kubeconfig.yaml`):
+
+     ```sh
+     # a) what is live now
+     kubectl get djh -o custom-columns='NAME:.metadata.name,N:.spec.nodes,T:.spec.trainingSeconds,INNER:.spec.innerSeconds,DTYPE:.spec.gradCommDtype,HASH:.metadata.labels.config-hash'
+     # b) state on 2026-12-02 evening: two extras to delete (warm-up entry = the e2-n1 with T=574; dropped E4 run)
+     kubectl delete djh djh-e2-n1-pythia410m-jksq8 djh-e4-n2-pythia410m-ccxwd
+     # c) only if the list is otherwise wrong: wipe and recreate from the archives (dry run first, read the list)
+     kubectl delete djh --all
+     make -C operator restore-history DRY=1 ONLY="e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16 e1-n1-rep obj-e1-smoke e2-n1 e2-n2 e2-n2-rep e2-n5 e2-n7 e3-n2 e3-n5 e3-n7 dbc-n1"
+     make -C operator restore-history ONLY="e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16 e1-n1-rep obj-e1-smoke e2-n1 e2-n2 e2-n2-rep e2-n5 e2-n7 e3-n2 e3-n5 e3-n7 dbc-n1"
+     # d) check again with a): 16 entries, one e2-n1 (T=468), no T=574, no T=689, no e4-n2
+     ```
+  3. Offline check with that list (repo root). Expected: communication model picks n=6, 5m48s, about $1.43;
+     Amdahl 5 at 5m59s. If the communication pick is not 6, stop and compare the live list with step 2.
+
+     ```sh
+     script/venv/bin/python script/solver_whatif.py --hash 72e562ceac0c --cost 1.08 --target 6m \
+       --only e1-n1-b16 e1-n2-b16 e1-n5-b16 e1-n7-b16 e1-n10-b16 e1-n1-rep obj-e1-smoke \
+              e2-n1 e2-n2 e2-n2-rep e2-n5 e2-n7 e3-n2 e3-n5 e3-n7 dbc-n1
+     ```
+  4. `results/obj-e2-mid/notes.txt` before applying: target, both predictions, the live list, the fitted parameters
+     line (`comm-aware: c=… L=… B=… serial(>1)=…`), and the two failed attempts of 2026-12-02 with their causes.
+  5. Sample CR: `targetTime: "6m"`, `maxNodes: 10`, image v2.8.0; pool name free (`dj-oe2-mid` or `dj-oe2-mid1`,
+     whichever has no leftover node group). `make run-experiment EXP=obj-e2-mid`.
+  6. Within the first minute: `ScalingModel` event says `communication`, `status.resolvedTopology.nodes` is 6.
+     Archive as `obj-e2-mid`; `make gpu-metrics RUN=obj-e2-mid`; `make runlog`.
+- [ ] **C4. `man-e2-n2`** (manual baseline, `EXPERIMENTS.md` §1c; 2 nodes). Template: `kubectl get pytorchjob
+  <name> -o yaml` from C3 while it runs, or rebuild from `results/e2-n2/cr.yaml`. Node group by hand in the console
+  (name without `dj-`), bare PyTorchJob with owner references and operator labels removed, results via `kubectl cp`,
+  node group deleted by hand, NotReady Node objects deleted. Timestamp every step, count commands and console
+  actions; `notes.txt` + `all_results.json` + `transfer_profile.json` into `results/man-e2-n2/`. Writes no history.
+- [ ] **C5. Notes catch-up:** `results/e2-n2/notes.txt`: serial time 210 s (trainingSeconds 669 vs inner 459)
+  against about 95 s for e2-n2-rep/e2-n5/e2-n7, cause not identified; inner loop and profile valid.
+- [ ] **C6. When 10 `n3-A100x1-spot` nodes are in stock** (console check first), in this order:
+  1. Delete the live E2 entries e2-n2, e2-n2-rep, e2-n5, e2-n7 (keep e2-n1). Record the list.
+  2. `e2-n10` (naive baseline). Archive, gpu-metrics, runlog. `GPUMissing` event = failed fast: note the node, re-apply.
+  3. `obj-e2-2pt`: offline `--subset 1,10 --target <T>` on the E2 hash with the live list; notes before applying;
+     verify `resolvedTopology` and the `Solver`/`ScalingModel` events are in the archived `cr.yaml`.
+  4. `make restore-history ONLY="e2-n2 e2-n5 e2-n7 e2-n2-rep" DRY=1`, then without `DRY`. Check the list.
+  5. `obj-e2-tight` (expect pick 10): target from the offline tool with the live list; notes first.
+  6. `e3-n10` (compare with the prediction table the same day, `notes.txt` like e3-n5/e3-n7) and `e1-n10-rep`.
+  Fallback if stock never returns: run `obj-e2-tight` with `maxNodes: 7` (user's call; costs the two-point
+  prediction and the naive baseline at 10).
+- [ ] **C7. Before teardown:** every run has `results/<RUN>/` with `cr.yaml`, `history.yaml`,
+  `transfer_profile.json`, `all_results.json`, `gpu_metrics.json`; `make runlog`; `make prometheus-snapshot`;
+  `make analyze NETPROBE_GBIT=6.78`; look at every figure. Then `make monitoring-uninstall` and `terraform destroy`.
+- [ ] **C8. Commit** `results/`, `analysis_out/`, notes, scripts and docs (ask first; stage by name).
+
+End of each cluster day: `kubectl get dj -A`, `kubectl get nodes | grep dj-`, console node groups = `default` only.
 
 ## Part D. Analysis (no cluster)
 
-- [ ] **D1.** `make analyze`; check `tables.md`: `solver_live` (4 live predictions + smoke), `solver_loo` and
-  `model_loo` for E1 **and** E2, `variance` (E1 n=1, 2, 10; E2 n=2), `cost_vs_naive` (vs `e2-n10`), `bottleneck`
-  including `dbc-n1` as data-bound, E3 vs the pre-registered prediction.
-- [ ] **D2.** Three-model comparison for chapter 6.6: Amdahl, bandwidth-only, latency + bandwidth, with parameter
-  counts, on E1 and E2 (`solver_whatif.py --loo`, `fig_scaling_models`). Extend the figure to E2 if it is E1-only.
+- [ ] **D1.** `make analyze NETPROBE_GBIT=6.78`; check `tables.md`: `solver_live` (live predictions + smoke),
+  `solver_loo` and `model_loo` for E1, E2 **and** E3, `variance` (E1 n=1, 2; E2 n=1, 2; E1 n=10 after C6),
+  `cost_vs_naive` (vs `e2-n10`), `bottleneck` including `dbc-n1` as data-bound, E3 vs the pre-registered prediction.
+- [ ] **D2.** Three-model comparison for chapter 6.6: Amdahl, latency + bandwidth, and bandwidth-only with
+  n-dependent effective bandwidth, on E1, E2 and E3 together (`solver_whatif.py --loo`, `fig_scaling_models`). E3
+  showed the AllReduce time scaling with the bytes at 5 and 7 nodes (`results/e3-n*/notes.txt`): the fitted per-hop
+  latency is not a fixed cost. This is the chapter-6 headline next to the solver result.
 - [ ] **D3.** Lifecycle table for 5.5: provisioning/collection/teardown distribution over all runs; `man-e2-n2` row.
-- [ ] **D4.** Every number in `docs/PROJECT.md` §6 refreshed from the new tables; findings list §8 updated.
+- [ ] **D4.** Every number in `docs/PROJECT.md` §6 refreshed from the new tables; findings list §8 updated (add the
+  E3 result and the restore/history lesson).
 - [ ] **D5.** Figures checked by eye for label collisions and axis ranges; PDF versions regenerated.
+
+Nits for one sweep later (not blocking): `analyze.py` names the dbc-n1 series by hash prefix (label is not e1/e2);
+`restore_history.py` and `analyze.py` skip only directories ending in `-warmup`, not `-warmup2`; operator could
+retry node-pool creation on Hyperstack "reconciling" instead of failing the CR.
 
 ## Part E. Writing (start chapters 3 and 4 now; the rest after Part D)
 
@@ -88,22 +137,18 @@ Target ~80 pages; structure and page budget in `docs/PROJECT.md` §9; format in 
   `AGENTS.md`, findings 1, 4, 8, 9. Argue design and trade-offs; GKE in half a page as provider-abstraction evidence,
   Spark one paragraph. Two or three short listings (CRD excerpt, solver core, comm hook).
 - [ ] **E3. Chapter 4, transfer instrumentation** (~12 pp): comm hook and CUDA events, byte convention, data-load
-  timer, NFS counters, profile schema, collector and classifier; validation (findings 3, 10; §6.4 table).
+  timer, NFS counters, profile schema, collector and classifier; validation (findings 3, 10; §6.4 table; the bf16
+  probe-check false alarm as an honest instrumentation note).
 - [ ] **E4. Chapter 2, background and related work** (~15-18 pp): verify every candidate in `docs/THESIS_STANDARD.md`
   §4 first; sections: operators; DDP and ring AllReduce with the α-β model; Amdahl, Gustafson, Karp-Flatt; data
   movement; schedulers and predictors; the gap.
 - [ ] **E5. Chapter 5, operator evaluation** (~10 pp): 5.1 setup and metric definitions (every quantity defined once,
-  exact versions); 5.2 solver accuracy (live + LOO, two-point vs five-point); 5.3 topology selection; 5.4 cost vs
-  naive; 5.5 lifecycle incl. manual baseline; 5.6 provider findings; 5.7 threats to validity.
+  exact versions); 5.2 solver accuracy (live + LOO, two-point vs five-point); 5.3 topology selection (mid run =
+  interpolation to an unmeasured count); 5.4 cost vs naive; 5.5 lifecycle incl. manual baseline; 5.6 provider
+  findings (stock, reconciling lock, spot); 5.7 threats to validity.
 - [ ] **E6. Chapter 6, transfer analysis** (~10 pp): scaling, AllReduce bytes and bandwidth, data loading (E2 vs E1,
-  `dbc-n1`), α vs share and the three-model comparison, bottleneck table, bf16 intervention.
+  `dbc-n1`), α vs share and the three-model comparison, bottleneck table, bf16 intervention (E3 vs prediction).
 - [ ] **E7. Chapters 1 and 7, abstract, Kurzfassung.** One question in one sentence in the introduction; limitations
   central in the conclusion (five node counts, repeats only at 1, 2, 10; one provider/region/GPU; no InfiniBand;
-  AllReduce time an upper bound; 10-node bandwidth drop unexplained).
+  AllReduce time an upper bound; 10-node bandwidth drop unexplained; latency term rejected by E3).
 - [ ] **E8. Appendix C** filled from the running log; code tagged (`git tag thesis-final`) and linked in Appendix A.
-- [ ] **E9. Advisor review rounds**; keep the answers in `docs/PROJECT.md` §2.
-
-## Working agreements (from `docs/PROJECT.md` §10)
-
-Never touch a live cluster unless the user says so; the user builds and pushes images; do not commit unless
-asked; GPU runs cost money (`hs-reset-cr`, `hs-rebuild`, `hs-apply-config` start the paid sample CR).

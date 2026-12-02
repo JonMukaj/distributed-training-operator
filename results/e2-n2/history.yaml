@@ -1,28 +1,34 @@
 apiVersion: training.distributedtraining.io/v1
 kind: DistributedTrainingHistory
 metadata:
-  creationTimestamp: "2026-11-27T00:17:11Z"
+  creationTimestamp: "2026-12-01T22:28:14Z"
   generateName: djh-e2-n2-pythia410m-
   generation: 1
   labels:
     config-hash: 72e562ceac0cf73ac033f6cf6a665c90b5aad7fd00b00e01389c24269113f08
-  name: djh-e2-n2-pythia410m-t6cb4
+  name: djh-e2-n2-pythia410m-rjbrq
   namespace: default
-  resourceVersion: "13330"
-  uid: c4988bd8-b875-493c-a9bd-213f84b4945c
+  resourceVersion: "20848"
+  uid: f8fd1f7e-6aba-4fe4-b6b2-cff13277a2eb
 spec:
-  allReduceBandwidthMBs: "486.1303"
-  allReduceFraction: "0.514355"
+  allReduceBandwidthMBs: "485.4109"
+  allReduceFraction: "0.515970"
   backend: pytorch
-  computeFraction: "0.474933"
+  computeFraction: "0.476129"
   configHash: 72e562ceac0cf73ac033f6cf6a665c90b5aad7fd00b00e01389c24269113f08
-  dataloadFraction: "0.010605"
+  dataloadFraction: "0.007785"
+  gradCommDtype: fp32
   gradSizeBytes: 1621336064
+  innerSeconds: "458.858"
   machineType: n3-A100x1-spot
-  nfsReadBandwidthMBs: "0.1734"
+  nfsReadBandwidthMBs: "0.2366"
   nodes: 2
-  provisioningSeconds: "505"
-  throughput: 52017416546n
+  provisioningSeconds: "445"
+  samplesPerNodeStep: 256
+  stepAllReduceSeconds: "3.340131"
+  stepComputeSeconds: "3.082221"
+  stepDataloadSeconds: "0.050395"
+  throughput: 53572496264n
   totalAllReduceBytes: 108629516288
   totalWork: "35840"
-  trainingSeconds: "689"
+  trainingSeconds: "669"
