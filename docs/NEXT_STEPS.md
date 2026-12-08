@@ -6,6 +6,10 @@ file after `docs/PROJECT.md`. Commands run from `operator/` with `KUBECONFIG` se
 (runbook), `README.md` (setup), `docs/THESIS_STANDARD.md` (what the thesis must meet), `docs/SCALING_MODELS.md`
 (the two models).
 
+**Status 2026-12-08:** no cluster work since 2026-12-02. Operator `v3.7.0` is pushed, not deployed. The order
+for the next cluster day is "Confirming the `bytes` model" in Part C, starting with C0. The status paragraph
+below is from 2026-12-02; check whether that cluster still exists before relying on it.
+
 **Status (update me):** cluster `distributed-training-1366e9` is up, kubeconfig
 `example/infra/hyperstack/kubeconfig.yaml`, no job running, no `dj-` node group. Done on the cluster: obj-e1-smoke,
 e2-n2 (cold copy kept as e2-n2-cold), e2-n5, e2-n7, e2-n2-rep, e3-n5, e3-n7, e1-n1-rep, dbc-n1. The first
@@ -91,6 +95,46 @@ Order: C3 first (needs only 6 nodes), then C4, C5; C6 and C7 when 10 nodes are i
   actions; `notes.txt` + `all_results.json` + `transfer_profile.json` into `results/man-e2-n2/`. Writes no history.
 - [ ] **C5. Notes catch-up:** `results/e2-n2/notes.txt`: serial time 210 s (trainingSeconds 669 vs inner 459)
   against about 95 s for e2-n2-rep/e2-n5/e2-n7, cause not identified; inner loop and profile valid.
+- [ ] **Confirming the `bytes` model (added 2026-12-08; predictions in `EXPERIMENTS.md` §1).** Order on the
+  cluster, after C0 (listed below this item):
+  1. Restore history with `ONLY=` (the 16-run list of C3 minus `e2-n2`, which is being redone); list it.
+  2. `nccl-scale-n2` (cheap; checks the probe and the log capture): `kubectl apply -f
+     script/nccl-probe/nccl-scale-n2.yaml`, follow the master log into `results/nccl-scale-n2/master.log`
+     (command in C6a), check for `SCALEPROBE` lines and the TUNING lines, delete the CR, wait for the cluster to
+     be Active. Then `kubectl get djh`: delete any entry a probe CR produced.
+  3. `e2-n2` redo (C5a). Check: inner loop near 7m31s, serial time near 95 s.
+  4. `nccl-scale-n5`, `nccl-scale-n7` (same handling as step 2).
+  5. `obj-e2-mid` (C3; the sample now sets `scalingModel: bytes`). Offline first:
+     `script/solver_whatif.py --hash 72e562ceac0c --cost 1.08 --target 6m --model bytes --only <live list>`;
+     the `ScalingModel` event must say `bytes` and the pick must match (6 expected).
+  6. When 10 nodes are in stock: `e1-n10-rep`, `e3-n10`, `nccl-scale-n10`, then `e2-n10` and the rest of C6. Save
+     the master log of each.
+  7. If budget remains: one repeat each of `e1-n5`, `e1-n7` (the growth term rests on single runs there).
+  8. Offline afterwards: `make analyze`, then compare with the prediction tables; write the outcome under
+     them in `EXPERIMENTS.md` with the rule stated there, whichever way it falls.
+- [ ] **C0 (added 2026-12-08, before any further run). Deploy operator `v3.7.0`.** Built and pushed 2026-12-08
+  (digest `sha256:a7a4c546...`, `config/manager/kustomization.yaml` pins it); nothing is deployed yet. From
+  `operator/` with `KUBECONFIG` set:
+  1. `make install` (CRDs: new status fields `poolTeardown`, `jobSubmittedAt`; `scalingModel` accepts `bytes`;
+     spec is immutable).
+  2. `make hs-deploy` (no build, no CR).
+  3. Check the image: `kubectl -n distributed-training-system get deploy -o jsonpath='{..image}'` shows `v3.7.0`.
+  4. Check the CRD: `kubectl get crd distributedtrainings.training.distributedtraining.io -o yaml | grep -c poolTeardown`
+     prints 1 or more.
+  Behaviour that changed: a Failed job deletes its own pool (`kubectl delete dj` is still needed before
+  re-applying the same CR name); a job whose pods have not started 30 min after submission fails
+  (`--job-start-timeout`); spec edits are rejected, so delete and re-apply to change a CR.
+- [ ] **C5a (added 2026-12-08). Redo `e2-n2`** (user decision): the archived run has 210 s of serial time
+  against about 95 s in `e2-n2-rep`. Before archiving the new run, move the current `results/e2-n2` to
+  `results/e2-n2-cold2` (names ending in `-cold` or `-cold<digit>` are listed but feed no baseline or fit) and
+  delete its live history entry (T = 669 s).
+- [ ] **C6a (added 2026-12-08). Save the NCCL log of every remaining 10-node run.** Pod logs are not archived and
+  the pods go with the nodes, so follow the master while it runs (label names as Kubeflow v1.7 sets them; check
+  with `kubectl get pod --show-labels` once):
+  `kubectl logs -f -l training.kubeflow.org/job-name=<CR>,training.kubeflow.org/replica-type=master > results/<RUN>/master.log`.
+  `e3-n10` now sets `NCCL_DEBUG_SUBSYS=TUNING` (as `e2-n10` already did). The line to look for is
+  `<bytes> Bytes -> Algo <0 Tree|1 Ring> proto ...` at the 32 MiB bucket size: the ring cost model and the
+  `2(n-1)/n` byte convention are assumed above two nodes, never observed.
 - [ ] **C6. When 10 `n3-A100x1-spot` nodes are in stock** (console check first), in this order:
   1. Delete the live E2 entries e2-n2, e2-n2-rep, e2-n5, e2-n7 (keep e2-n1). Record the list.
   2. `e2-n10` (naive baseline). Archive, gpu-metrics, runlog. `GPUMissing` event = failed fast: note the node, re-apply.
@@ -109,6 +153,15 @@ Order: C3 first (needs only 6 nodes), then C4, C5; C6 and C7 when 10 nodes are i
 End of each cluster day: `kubectl get dj -A`, `kubectl get nodes | grep dj-`, console node groups = `default` only.
 
 ## Part D. Analysis (no cluster)
+
+**Done 2026-12-08 (uncommitted), from the review:** `analyze.py` duration formatter fixed (299.6 s printed as
+4m00s; two cells of `model_loo` were wrong); warm-up runs (`-warmup`, `-warmup2`) are no longer loaded and
+`*-cold` runs are listed as kind `cold` but feed no baseline, variance or model fit (`solver_whatif.py`,
+`analyze.py`, `restore_history.py`); new table `model_compare` and `solver_whatif.py --hash <h> --compare`: five
+models, leave-one-node-count-out, both clocks. **D2 is answered by that table:** the per-hop term is not
+supported, and Amdahl fitted on multi-node runs only is the best model on E1 (1.7 % wall). See the fxwarning
+under Table `tab:model-compare` in `06_transfer_analysis.tex`. Still open in D1: `e2-n2` (210 s serial) inflates
+the E2 2-node wall mean; decide whether it is a cold run.
 
 - [ ] **D1.** `make analyze NETPROBE_GBIT=6.78`; check `tables.md`: `solver_live` (live predictions + smoke),
   `solver_loo` and `model_loo` for E1, E2 **and** E3, `variance` (E1 n=1, 2; E2 n=1, 2; E1 n=10 after C6),
@@ -130,25 +183,38 @@ retry node-pool creation on Hyperstack "reconciling" instead of failing the CR.
 
 Target ~80 pages; structure and page budget in `docs/PROJECT.md` §9; format in `docs/THESIS_STANDARD.md` §5.
 
-- [ ] **E1. Skeleton** in LaTeX: chapters, front matter (abstract, Kurzfassung placeholders, lists of tables/figures/
+- [x] **E1. Skeleton** (2026-12-07, `/home/jmukaj/Semester5/thesis`, UniVie template; `python3 tools/sync_results.py`
+  copies figures/tables after `make analyze`; `latexmk -pdf main.tex`). In LaTeX: chapters, front matter (abstract, Kurzfassung placeholders, lists of tables/figures/
   listings, acronyms), appendices A (code link to a tag), B (CRs, profile schema, raw results), C (AI tool usage
   table: keep a running log from now on of what AI tools were used for).
-- [ ] **E2. Chapter 3, the operator** (~20 pp): from `docs/PROJECT.md` §5, `operator/plan.md`, `feature.md`,
+- [x] **E2. Chapter 3, the operator** (drafted and revised 2026-12-08, 22 pages with floats. By the user's decision it
+  contains no GKE campaign, no operator version history and no list of weaknesses; those are parked in a note in
+  §5.7. Open notes: the two LoRA runs for the clock finding, line counts, the worked-example table to regenerate
+  after the e2-n2 redo, and the bytes-model paragraph to update after the 10-node runs). Original brief (~20 pp): from `docs/PROJECT.md` §5, `operator/plan.md`, `feature.md`,
   `AGENTS.md`, findings 1, 4, 8, 9. Argue design and trade-offs; GKE in half a page as provider-abstraction evidence,
   Spark one paragraph. Two or three short listings (CRD excerpt, solver core, comm hook).
-- [ ] **E3. Chapter 4, transfer instrumentation** (~12 pp): comm hook and CUDA events, byte convention, data-load
+- [x] **E3. Chapter 4, transfer instrumentation** (drafted 2026-12-08, 11 pages; one open note: add the 10-node
+  runs and the e2-n2 redo to the probe-ratio table). Original brief (~12 pp): comm hook and CUDA events, byte convention, data-load
   timer, NFS counters, profile schema, collector and classifier; validation (findings 3, 10; §6.4 table; the bf16
   probe-check false alarm as an honest instrumentation note).
 - [ ] **E4. Chapter 2, background and related work** (~15-18 pp): verify every candidate in `docs/THESIS_STANDARD.md`
   §4 first; sections: operators; DDP and ring AllReduce with the α-β model; Amdahl, Gustafson, Karp-Flatt; data
   movement; schedulers and predictors; the gap.
-- [ ] **E5. Chapter 5, operator evaluation** (~10 pp): 5.1 setup and metric definitions (every quantity defined once,
+- [ ] **E5. Chapter 5, operator evaluation** (§5.1 drafted 2026-12-08: environment, workload, series, metrics;
+  open: Kubernetes and driver versions, image digests, where iperf3 was measured, images and clusters per run.
+  §5.2-5.6 wait for the objective runs and e2-n10; §5.7 holds parked notes). Original brief (~10 pp): 5.1 setup and metric definitions (every quantity defined once,
   exact versions); 5.2 solver accuracy (live + LOO, two-point vs five-point); 5.3 topology selection (mid run =
   interpolation to an unmeasured count); 5.4 cost vs naive; 5.5 lifecycle incl. manual baseline; 5.6 provider
   findings (stock, reconciling lock, spot); 5.7 threats to validity.
-- [ ] **E6. Chapter 6, transfer analysis** (~10 pp): scaling, AllReduce bytes and bandwidth, data loading (E2 vs E1,
+- [x] **E6. Chapter 6, transfer analysis** (drafted 2026-12-08 from the archived runs, 14 pages with 5 figures
+  and 6 tables; six notes mark what the pending runs change: the e2-n2 redo, e2-n10, e1-n10-rep, e3-n10, the
+  node-scaling probe and the NCCL algorithm above two nodes). Original brief (~10 pp): scaling, AllReduce bytes and bandwidth, data loading (E2 vs E1,
   `dbc-n1`), α vs share and the three-model comparison, bottleneck table, bf16 intervention (E3 vs prediction).
-- [ ] **E7. Chapters 1 and 7, abstract, Kurzfassung.** One question in one sentence in the introduction; limitations
+- [ ] **E7. Chapters 1 and 7, abstract, Kurzfassung.** (2026-12-08: Chapter 1 drafted in full, and the
+  limitations and future work of Chapter 7. Open: the answers to the research questions in §7.1, the abstract and
+  the Kurzfassung, and the claim paragraph of Chapter 1 after the ten-node runs.) Original brief: One question in one sentence in the introduction; limitations
   central in the conclusion (five node counts, repeats only at 1, 2, 10; one provider/region/GPU; no InfiniBand;
   AllReduce time an upper bound; 10-node bandwidth drop unexplained; latency term rejected by E3).
-- [ ] **E8. Appendix C** filled from the running log; code tagged (`git tag thesis-final`) and linked in Appendix A.
+- [ ] **E8. Appendix C** (2026-12-08: Appendices A, B and C drafted; A needs the repository URL, tag and image
+  digests; C is a draft declaration the author must check line by line and extend to earlier phases.) Original:
+  **Appendix C** filled from the running log; code tagged (`git tag thesis-final`) and linked in Appendix A.

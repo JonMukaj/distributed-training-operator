@@ -140,6 +140,7 @@ def load_runs(results, include_warmups=False):
             "created": str((cr.get("metadata") or {}).get("creationTimestamp") or ""),
             "note": read_note(d),
             "entry": sw.history_name(d / "history.yaml"),
+            "tp": tp,
         }
         r["cost"] = n * price * (prov + T) / 3600.0 if price and prov is not None and T is not None else None
         r["ar_flag"] = ar_invalid_reason(n, tp, r["ar_bw_mbs"])
@@ -436,6 +437,46 @@ def pooled_rows(runs, results):
     return rows, "; ".join(parts)
 
 
+STEP_HEAD = ["run", "series", "exchange", "n", "steps", "step", "compute", "AllReduce", "data load",
+             "AllReduce share", "s/GB", "probe s/GB", "ratio"]
+
+
+def exchange_point(r):
+    """(gigabytes sent per step, AllReduce seconds per step, probe-implied seconds per step or None) of a
+    multi-node run; None for runs without an exchange."""
+    tp = r.get("tp") or {}
+    if not tp.get("num_steps") or r["nodes"] < 2 or r.get("ar_flag"):
+        return None
+    f = sw.WIRE_FACTOR.get(tp.get("grad_comm_dtype", "fp32"), 1.0)
+    gb = tp["grad_size_bytes"] * f / 1e9
+    ar = tp["total_allreduce_s"] / tp["num_steps"]
+    probe = None
+    if tp.get("allreduce_probe_s") and tp.get("allreduce_probe_bandwidth_MBs") and tp.get("world_size", 0) > 1:
+        # bytes of one probe pass, recovered from its reported wire bandwidth: bw = bytes * 2(n-1)/n / seconds
+        n = tp["world_size"]
+        probe_gb = tp["allreduce_probe_bandwidth_MBs"] * tp["allreduce_probe_s"] / (2 * (n - 1) / n) / 1e3
+        probe = tp["allreduce_probe_s"] / probe_gb * gb if probe_gb > 0 else None
+    return gb, ar, probe
+
+
+def step_rows(rs):
+    rows = []
+    for r in rs:
+        tp = r.get("tp") or {}
+        if not tp.get("num_steps"):
+            continue
+        x = exchange_point(r)
+        ar = tp["total_allreduce_s"] / tp["num_steps"] if r["nodes"] > 1 else 0.0
+        two = lambda v: "-" if v is None else f"{v:.2f}"
+        rows.append([r["run"], r["series"], tp.get("grad_comm_dtype", "fp32") if r["nodes"] > 1 else "-", r["nodes"],
+                     tp["num_steps"], two(tp["avg_step_s"]), two(tp["avg_compute_s"]),
+                     two(ar) if r["nodes"] > 1 else "-", two(tp["avg_dataload_s"]),
+                     fmt(r["f_allreduce"], 3) if r["nodes"] > 1 else "-",
+                     two(x[1] / x[0]) if x else "-", two(x[2] / x[0]) if x and x[2] else "-",
+                     two(x[1] / x[2]) if x and x[2] else "-"])
+    return rows
+
+
 def compare_rows(runs, results):
     """All models of sw.COMPARE_MODELS, leave-one-node-count-out, both clocks (sw.compare): one row per series, clock and held-out n,
     then the mean APE over all held-out counts and over the multi-node ones."""
@@ -475,6 +516,14 @@ def build_tables(runs, results, T):
             minutes(r["inner_s"]), fmt(r["P_wall"], 1), fmt(r["f_compute"], 3), fmt(r["f_allreduce"], 3),
             fmt(r["f_dataload"], 3), r["bottleneck"] or "-", fmt(r["eval_loss"], 3), fmt(r["perplexity"], 2),
             fmt(r["cost"], 2)] for r in rs])
+
+    T.add("steps", "Composition of the optimizer step per run", STEP_HEAD, step_rows(rs),
+          note="needs runs with a transfer profile",
+          foot="Seconds per optimizer step, means over the measured steps. s/GB is the AllReduce time divided by the "
+               "gradient bytes in the precision they are sent in (1.62 GB in fp32, half in bf16), with no ring "
+               "factor. Probe s/GB is the same quantity implied by the blocking probe of that run (256 MiB sent as "
+               "bucket-sized chunks, no training running), scaled to the bytes sent. Ratio is the first over the "
+               "second.")
 
     T.add("scaling", "Scaling per run (against the series' 1-node run)",
           ["run", "series", "n", "speedup wall", "eta wall", "alpha wall", "speedup inner", "eta inner", "alpha inner"],
@@ -751,9 +800,11 @@ def fig_breakdown(runs, out):
 
 def fig_scaling(runs, out):
     import matplotlib.pyplot as plt
-    have = [r for r in runs if r["speedup_wall"] is not None]
+    have = [r for r in runs if r["speedup_wall"] is not None and r["kind"] != "cold"]
+    multi = {r["series"] for r in have if r["nodes"] > 1}      # a series with one node count has no scaling to show
+    have = [r for r in have if r["series"] in multi]
     if not have:
-        return print("[skip] fig_scaling: no series has a 1-node run")
+        return print("[skip] fig_scaling: no series has a 1-node run and a multi-node run")
     st = series_style({r["series"] for r in have})
     fig, axes = plt.subplots(1, 2, figsize=(8.6, 3.8), sharey=True)
     nmax = max(r["nodes"] for r in have)
@@ -867,6 +918,58 @@ def fig_models(runs, results, out):
         ax.legend(fontsize=8, loc="upper left")
     fig.tight_layout()
     save(fig, out, "fig_scaling_models")
+
+
+def fig_exchange(runs, results, out):
+    """AllReduce seconds per GB sent, against the node count, for every multi-node run, with the three
+    communication models fitted on all of them (the operator's pooled fit) and the blocking probe of each run.
+    Per GB, the bandwidth-only and bytes models are one curve each for both precisions; the per-hop model is
+    not, because its per-hop term does not shrink with the bytes."""
+    import matplotlib.pyplot as plt
+    pts = [(r, exchange_point(r)) for r in order(runs)]
+    pts = [(r, x) for r, x in pts if x]
+    if len({r["nodes"] for r, _ in pts}) < 2:
+        return print("[skip] fig_exchange_models: needs multi-node runs at two node counts")
+    entries = [e for e in sw.load(results, None) if sw._instrumented(e)]
+    net = [e for e in entries if e["nodes"] > 1]
+    base = [e for e in entries if e["dtype"] == "fp32"] or entries
+    models = {k: sw.CommModel(base, net_entries=net, **kw) for k, _, kw in sw.POOLED_MODELS}
+    gb32 = models["bytes"].grad_bytes / 1e9
+    nmax = max(r["nodes"] for r, _ in pts)
+    grid = np.linspace(2, nmax, 120)
+    fig, ax = plt.subplots(figsize=(8.6, 4.6))
+    per_gb = lambda key, n, dt: models[key].ar(n, dt) / (gb32 * sw.WIRE_FACTOR[dt])
+    ax.plot(grid, [per_gb("bytes", n, "fp32") for n in grid], color=INK, linewidth=1.8, zorder=2)
+    ax.plot(grid, [per_gb("bw_only", n, "fp32") for n in grid], color=INK2, linewidth=1.4, linestyle=(0, (5, 3)), zorder=2)
+    ax.plot(grid, [per_gb("hop_bw", n, "fp32") for n in grid], color=MUTED, linewidth=1.4, linestyle=(0, (1, 2)), zorder=2)
+    ax.plot(grid, [per_gb("hop_bw", n, "bf16") for n in grid], color=MUTED, linewidth=1.4, linestyle=(0, (1, 2)), zorder=2)
+    lab = lambda key, dt, text, dy=0.0: ax.text(nmax + 0.15, per_gb(key, nmax, dt) + dy, text, color=INK2, fontsize=8, va="center")
+    lab("bytes", "fp32", "bytes model")
+    lab("bw_only", "fp32", "bandwidth only")
+    lab("hop_bw", "fp32", "per-hop, fp32")
+    lab("hop_bw", "bf16", "per-hop, bf16")
+    synthetic = lambda r: bool((r.get("tp") or {}).get("synthetic"))
+    seen = set()
+    for r, (gb, ar, probe) in pts:
+        col, mk = (SLOT[0], "o") if synthetic(r) else (SLOT[1], "s")
+        bf = (r["tp"].get("grad_comm_dtype") == "bf16")
+        key = ("synthetic" if synthetic(r) else "WikiText") + (", bf16" if bf else ", fp32")
+        ax.plot([r["nodes"]], [ar / gb], linestyle="none", marker=mk, markersize=8, color=SURFACE if bf else col,
+                markeredgecolor=col, markeredgewidth=2, zorder=4, label=None if key in seen else key)
+        seen.add(key)
+        if probe:
+            ax.plot([r["nodes"]], [probe / gb], linestyle="none", marker="x", markersize=6, color=MUTED, zorder=3,
+                    label=None if "probe" in seen else "blocking probe of the same run")
+            seen.add("probe")
+    ax.set_xticks(sorted({r["nodes"] for r, _ in pts}))
+    ax.set_xlim(1.5, nmax + 2.6)
+    ax.set_ylim(0, None)
+    ax.set_xlabel("nodes")
+    ax.set_ylabel("AllReduce time per GB sent (s/GB)")
+    ax.set_title("Cost of the gradient exchange per byte, training runs and three fitted models", pad=10)
+    ax.legend(fontsize=8, loc="upper left", ncol=2)
+    fig.tight_layout()
+    save(fig, out, "fig_exchange_models")
 
 
 def fig_bandwidth(runs, out, netprobe_gbit):
@@ -1112,6 +1215,7 @@ def main():
         fig_scaling(runs, out)
         fig_alpha(runs, out)
         fig_models(runs, a.results, out)
+        fig_exchange(runs, a.results, out)
         fig_bandwidth(runs, out, a.netprobe_gbit)
         fig_solver(runs, a.results, out)
         fig_cost(runs, out)

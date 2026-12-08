@@ -43,8 +43,8 @@ over 1-32 threads; quality measured next to speed; the speedup is computed per g
 
 1. **Repetition.** Every E1 speedup rests on one run; the 1-node baseline has no repeat; the plan had one repeat in
    total. *Fix:* `e1-n1-rep` and `e1-n10-rep` (the ends of the fit, about $3 together); report min and max next to
-   every E1 number; use per-step timings from `trainer_state.json` for within-run spread on every per-step figure
-   (no GPU cost). Cite Hoefler & Belli (SC 2015) on reporting variance when stating what the sample allows.
+   every E1 number; within-run spread needs a small change to `finetune.py` (write step-time std and percentiles
+   into `transfer_profile.json`; new image tag), because the archives hold only averages. Cite Hoefler & Belli (SC 2015) on reporting variance when stating what the sample allows.
 2. **Parameter-count objection.** The communication-aware model has more free parameters than Amdahl (L, B plus
    measured compute and data-load time vs α alone), so the leave-one-out win over five points can be read as
    overfitting. *Fix:* state the parameter counts; show the bandwidth-only fit (same number of parameters as

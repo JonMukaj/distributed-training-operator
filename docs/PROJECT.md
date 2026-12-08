@@ -10,7 +10,7 @@ claims, the results so far, what is done, and what to do next.
 | `docs/PROJECT.md` | this file: claim, scope, results, findings, chapter plan, next steps |
 | `docs/METRICS.md` | Grafana panels and thesis figures: what each shows and how it is computed |
 | `docs/NEXT_STEPS.md` | **the ordered checklist** for the remaining runs and the thesis; tick items there, keep its Status line current |
-| `docs/SCALING_MODELS.md` | the two solver models explained for others: equations, inputs, the shape argument in numbers, objections |
+| `docs/SCALING_MODELS.md` | the three solver models (Amdahl, communication, bytes) explained for others: equations, inputs, the evidence for and against each, objections and answers. Rewritten 2026-12-08 |
 | `docs/THESIS_STANDARD.md` | the reference thesis (`main.pdf`): its standard, our gap list and fixes, candidate references, format checklist |
 | `script/LOCAL_TESTING.md` | run the training script on the local GPU |
 | `docs/references.md` | Chapter 2 reading list by section, core papers marked, tick when verified |
@@ -71,8 +71,8 @@ Not supported, do not write: "the single-parameter model has the wrong shape", "
 36 %" (that comparison was against Amdahl anchored at one node and dominated by the held-out 1-node point).
 Weak spots to state: one run per node count above two; 11 measured steps at ten nodes; the bandwidth-only fit is
 16-25 % off for fp32 at 2 and 10 nodes on E1 even though it predicts bf16 well; the growth term of the `bytes` model rests on
-single runs at 7 and 10 nodes (see below). Closest prior work not yet read: Cynthia (ICPP 2019), Srifty
-(MLSys 2022).
+single runs at 7 and 10 nodes (see below). Closest prior work, read 2026-12-08 (review/28, review/29): Cynthia (ICPP 2019)
+and Srifty (MLSys 2022); Srifty independently finds that AllReduce cost does not stay constant per byte with scale.
 
 **Superseded claim (2026-11-27), kept for the record:** per-run measurements yield a model that predicts
 considerably better than the single-parameter model, which fails because gradient-exchange cost does not grow
