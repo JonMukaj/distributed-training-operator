@@ -24,7 +24,10 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 SAMPLE = HERE.parent / "operator/config/samples/training_v1_distributedtraining_hyperstack_gpu.yaml"
-# name -> (extra env, message size in MiB). Sizes: 1546 = the whole gradient, 32 = one DDP bucket.
+# name -> (extra env, message size in MiB). Sizes: 1546 = the whole gradient, 32 = one DDP bucket of
+# Pythia-410M (measured 2026-12-08: 36 of 38 buckets are 32.0-32.05 MiB; the 25 MiB default cap is overshot
+# because a bucket closes only after it passes the cap; transfer_profile.json records the real sizes as
+# allreduce_bucket_bytes).
 VARIANTS = {
     "default": ({}, 1546),
     "ring":    ({"NCCL_ALGO": "Ring"}, 1546),

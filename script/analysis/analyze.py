@@ -6,7 +6,8 @@
     script/venv/bin/python script/analysis/analyze.py --runlog    # only results/RUNLOG.md
 
 Input  : results/<RUN>/{history.yaml, cr.yaml, transfer_profile.json, all_results.json}
-         written by `make hs-archive-results`. Directories ending in "-warmup" are skipped.
+         written by `make hs-archive-results`. Warm-up directories ("-warmup", "-warmup2", ...) are skipped;
+         "-cold" runs are listed as kind "cold" and kept out of baselines, variance and model fits.
          Optional results/<RUN>/notes.txt: free-text anomalies for that run (the only hand-written input).
 Output : <out>/tables/*.csv, <out>/tables.md (every table, markdown), <out>/figures/*.{png,pdf}
          or, with --runlog, results/RUNLOG.md (one row per run, generated, do not edit by hand).
@@ -94,7 +95,7 @@ def load_runs(results, include_warmups=False):
     for d in sorted(Path(results).iterdir()):
         if not d.is_dir() or not (d / "history.yaml").exists():
             continue
-        if d.name.endswith("-warmup") and not include_warmups:
+        if sw.is_warmup(d.name) and not include_warmups:
             continue
         spec = sw.history_spec(d / "history.yaml")
         cr = yload(d / "cr.yaml")
@@ -115,7 +116,11 @@ def load_runs(results, include_warmups=False):
         r = {
             "run": d.name, "hash": sw.run_hash(d, spec), "nodes": n,
             "experiment": labels.get("experiment", ""),
-            "kind": "objective" if objective else ("repeat" if labels.get("experiment", "").endswith("-rep") else "fixed"),
+            # "cold": the run built the dataset cache inside its training window (archived as <name>-cold).
+            # Inner loop and profile are valid, the wall clock is not: listed, but kept out of baselines,
+            # the variance table and every model fit.
+            "kind": "cold" if sw.is_cold(d.name) else "objective" if objective
+                    else ("repeat" if labels.get("experiment", "").endswith("-rep") else "fixed"),
             "machine": spec.get("machineType", ""),
             "work": W, "train_s": T, "prov_s": prov, "inner_s": inner,
             "P_wall": W / T if W and T else None,
@@ -238,7 +243,7 @@ def name_series(runs):
 
 
 def short(r):
-    tag = {"objective": " (solver)", "repeat": " (repeat)"}.get(r["kind"], "")
+    tag = {"objective": " (solver)", "repeat": " (repeat)", "cold": " (cold cache)"}.get(r["kind"], "")
     return f"{r['series']} n={r['nodes']}{tag}"
 
 
@@ -252,7 +257,7 @@ def add_scaling(runs):
                  speedup_wall=None, speedup_inner=None)
     for s in {r["series"] for r in runs}:
         rs = [r for r in runs if r["series"] == s]
-        base = [r for r in rs if r["nodes"] == 1]
+        base = [r for r in rs if r["nodes"] == 1 and r["kind"] != "cold"]
         if not base:
             continue
         for tag, key in (("wall", "P_wall"), ("inner", "P_inner")):
@@ -303,7 +308,10 @@ def fmt(v, nd=2):
 
 
 def minutes(s):
-    return "-" if s is None else f"{int(s) // 60}m{int(round(s)) % 60:02d}s"
+    if s is None:
+        return "-"
+    s = int(round(s))     # round once: rounding only the seconds printed 299.6 s as 4m00s
+    return f"{s // 60}m{s % 60:02d}s"
 
 
 class Tables:
@@ -380,6 +388,81 @@ def model_rows(runs, results):
                          minutes(p["pred_wall"]), minutes(p["wall"]), pct(p["pred_wall"], p["wall"]),
                          pct(p["amdahl_wall"], p["wall"])])
     return loo, transfer
+
+
+def pooled_rows(runs, results):
+    """Communication models with the network fitted across all series (sw.pooled, rule "nodes"): one row per
+    series and node count, then mean and maximum APE, with and without the largest node count. Returns the
+    rows and a sentence with the means under the weaker hiding rule ("group")."""
+    entries = sw.load(results, None)
+    names = {r["hash"]: r["series"] for r in runs}
+    keys = [k for k, _, _ in sw.POOLED_MODELS]
+    res = sw.pooled(entries, "nodes")
+    rows = []
+    for r in sorted(res, key=lambda r: (names.get(r["hash"], r["hash"]), r["n"])):
+        row = [names.get(r["hash"], r["hash"][:6]), r["dtype"], r["n"], r["net_runs"], minutes(r["inner"])]
+        for k in keys:
+            p = r["pred"][k]
+            row += ["-", "-"] if p is None else [minutes(p[0]), f"{sw._ape(p[0], r['inner']):.1f}%"]
+        row.append(minutes(r["wall"]))
+        for k in keys:
+            p = r["pred"][k]
+            row.append("-" if p is None else f"{sw._ape(p[1], r['wall']):.1f}%")
+        rows.append(row)
+    n_max = max((r["n"] for r in res), default=0)
+
+    def summary(label, sel, fn):
+        row = [label, "", "", "", ""]
+        for k in keys:
+            v = [sw._ape(r["pred"][k][0], r["inner"]) for r in sel if r["pred"][k] is not None]
+            row += ["", f"{fn(v):.1f}%" if v else "-"]
+        row.append("")
+        for k in keys:
+            v = [sw._ape(r["pred"][k][1], r["wall"]) for r in sel if r["pred"][k] is not None]
+            row.append(f"{fn(v):.1f}%" if v else "-")
+        return row
+    if res:
+        rows.append(summary(f"mean ({len(res)})", res, np.mean))
+        rows.append(summary("max", res, max))
+        below = [r for r in res if r["n"] < n_max]
+        if below and len(below) < len(res):
+            rows.append(summary(f"mean, n<{n_max} ({len(below)})", below, np.mean))
+    grp = sw.pooled(entries, "group")
+    parts = []
+    for k, title, _ in sw.POOLED_MODELS:
+        v = [sw._ape(r["pred"][k][0], r["inner"]) for r in grp if r["pred"][k] is not None]
+        if v:
+            parts.append(f"{title} {np.mean(v):.1f}% (max {max(v):.1f}%)")
+    return rows, "; ".join(parts)
+
+
+def compare_rows(runs, results):
+    """All models of sw.COMPARE_MODELS, leave-one-node-count-out, both clocks (sw.compare): one row per series, clock and held-out n,
+    then the mean APE over all held-out counts and over the multi-node ones."""
+    entries = sw.load(results, None)
+    names = {r["hash"]: r["series"] for r in runs}
+    keys = [k for k, _, _ in sw.COMPARE_MODELS]
+    rows = []
+    for h in sorted({e["hash"] for e in entries}, key=lambda h: names.get(h, h)):
+        es = [e for e in entries if e["hash"] == h]
+        if len({e["nodes"] for e in es}) < 3:
+            continue
+        res = sw.compare(es)
+        for clock in ("wall", "inner"):
+            sel = [r for r in res if r["clock"] == clock]
+            for r in sel:
+                row = [names.get(h, h[:6]), clock, r["n"], minutes(r["measured"])]
+                for k in keys:
+                    p = r["pred"][k]
+                    row += ["-", "-"] if p is None else [minutes(p), f"{sw._ape(p, r['measured']):.1f}%"]
+                rows.append(row)
+            for label, keep in (("mean", lambda r: True), ("mean, n>=2", lambda r: r["n"] >= 2)):
+                row = [names.get(h, h[:6]), clock, label, ""]
+                for k in keys:
+                    v = [sw._ape(r["pred"][k], r["measured"]) for r in sel if keep(r) and r["pred"][k] is not None]
+                    row += ["", f"{np.mean(v):.1f}% ({len(v)})" if v else "-"]
+                rows.append(row)
+    return rows
 
 
 def build_tables(runs, results, T):
@@ -522,7 +605,7 @@ def build_tables(runs, results, T):
     var = []
     for s in sorted({r["series"] for r in rs}):
         for n in sorted({r["nodes"] for r in rs if r["series"] == s}):
-            g = [r for r in rs if r["series"] == s and r["nodes"] == n and r["train_s"]]
+            g = [r for r in rs if r["series"] == s and r["nodes"] == n and r["train_s"] and r["kind"] != "cold"]
             if len(g) < 2:
                 continue
             t = [r["train_s"] for r in g]
@@ -544,6 +627,35 @@ def build_tables(runs, results, T):
                "CommModel) builds the step from measured compute and data-load time plus a ring AllReduce "
                "2(n-1)L + 2(n-1)/n S/B, with L and B fitted on the other multi-node runs. A held-out n=1 has no "
                "1-node run in its fit, so its serial time comes from multi-node runs.")
+    cmp_head = ["series", "clock", "held-out n", "measured"]
+    for _, title, _ in sw.COMPARE_MODELS:
+        cmp_head += [title, "APE"]
+    T.add("model_compare", "Scaling models: six models, leave-one-node-count-out, wall clock and inner loop",
+          cmp_head, compare_rows(runs, results),
+          note="needs a series with three or more node counts",
+          foot="Every model is fitted on the same remaining runs and scored on the same clock. Fitted parameters: "
+               + "; ".join(f"{t} {k}" for _, t, k in sw.COMPARE_MODELS) + ". Amdahl (operator) is anchored at the "
+               "smallest node count in the fit, which is the 1-node run when it is not the one held out. The "
+               "multi-node Amdahl fit leaves the 1-node run out and cannot predict n=1. a + b/n is the serial and "
+               "parallel term of Ernest's model. The two communication models add measured compute, data-load and "
+               "serial time to a fitted AllReduce cost: bandwidth only, 2(n-1)/n S/B, with the per-hop term "
+               "2(n-1)L, or S(a + b(n-2)): proportional to the bytes with a per-byte cost growing linearly in n "
+               "(empirical; the operator's scalingModel bytes). Means carry the number of points in brackets. Warm-up and cold-cache runs are excluded.")
+    pool_rows, group_means = pooled_rows(runs, results)
+    pool_head = ["series", "exchange", "n", "network runs", "measured inner"]
+    for _, title, _ in sw.POOLED_MODELS:
+        pool_head += [title, "APE"]
+    pool_head += ["measured wall"] + [f"{title} wall APE" for _, title, _ in sw.POOLED_MODELS]
+    T.add("model_pooled", "Communication models with the network fitted across all series (leave-one-node-count-out)",
+          pool_head, pool_rows,
+          note="needs multi-node runs at two or more node counts",
+          foot="Fitted as the operator fits: compute, data-load and serial time from the predicted run's own series, "
+               "the AllReduce cost from every other multi-node run of the machine type, across series and exchange "
+               "precisions. For each row every run at that node count, in any series, is hidden from both fits, so "
+               "the row predicts a node count never seen. A series with a single run takes compute, data-load and "
+               "serial time from the fp32 series it derives from. The last mean leaves out the largest node count, "
+               "which has one run. Hiding only the predicted series' own runs at that node count instead (other "
+               "series may have run at it) gives inner-loop means of: " + group_means + ".")
     T.add("model_transfer", "Communication-aware predictions of runs outside a fitted series",
           ["run", "n", "gradients", "fitted on", "AllReduce/step pred", "meas", "step pred", "meas",
            "inner pred", "meas", "APE", "wall pred", "meas", "APE", "Amdahl wall APE"], transfer_rows,

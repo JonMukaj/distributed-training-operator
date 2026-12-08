@@ -1,2 +1,2 @@
 run,n,gradients,fitted on,AllReduce/step pred,meas,step pred,meas,inner pred,meas,APE,wall pred,meas,APE,Amdahl wall APE
-e4-n2,2,bf16,e2,1.75s,1.87s,4.88s,4.90s,5m42s,5m48s,1.8%,8m09s,7m20s,11.1%,4.8%
+e4-n2,2,bf16,e2,1.73s,1.87s,4.86s,4.90s,5m40s,5m48s,2.3%,7m46s,7m20s,6.0%,8.6%

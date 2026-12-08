@@ -199,6 +199,11 @@ class CommState:
         self.timing = "none"     # "cuda_events" or "callback", set by the first hook call
         self.step_ref = None     # CUDA event recorded at step start: common time base for this step's events
         self.wire_dtype = torch.float32   # dtype the gradients are sent in (bf16 with --grad_comm_dtype bf16)
+        # DDP bucket index -> bytes of its (fp32) buffer, overwritten on every call, so it holds the final
+        # layout (DDP rebuilds its buckets after the first iteration). Records the real bucket sizes:
+        # bucket_cap_mb (torch default 25 MiB) is not an upper bound, since a bucket closes only once it
+        # reaches the cap and can overshoot it by up to one tensor (a local test gave a 32.09 MiB bucket).
+        self.bucket_bytes = {}
         self.reset()
 
     def reset(self):
@@ -257,6 +262,7 @@ def allreduce_hook(state, bucket):
         if not use_events and state.inflight == 0:
             state.span_start = t0
         state.inflight += 1
+        state.bucket_bytes[bucket.index()] = nbytes
         state.reduced_bytes += nbytes
         state.wire_bytes += wire_nbytes * state.wire_factor
     if low:
@@ -505,6 +511,8 @@ class TransferProfileCallback(TrainerCallback):
 
             "grad_size_bytes": self.grad_size_bytes,
             "total_reduced_bytes": self.comm.reduced_bytes,
+            # Size of each DDP bucket in bucket-index order (final layout); their sum is grad_size_bytes.
+            "allreduce_bucket_bytes": [self.comm.bucket_bytes[i] for i in sorted(self.comm.bucket_bytes)],
             "hook_coverage": hook_coverage,
             "total_allreduce_bytes": wire_bytes,
             # /proc/<pid>/io of this process and its live children: page-cache dependent, and reads of
@@ -726,6 +734,14 @@ class DataArguments:
                     "data-load time is known in advance and the profile and bottleneck class can be checked against "
                     "it. Recorded in transfer_profile.json. Use with --dataloader_num_workers 0 for an exact "
                     "expectation. 0 disables."
+        }
+    )
+    dataload_delay_rank: int = field(
+        default=-1,
+        metadata={
+            "help": "Apply --dataload_delay_ms on this global rank only (-1: every rank). A single slow rank is the "
+                    "case the profile cannot see directly: transfer_profile.json is written by rank 0, so a stall "
+                    "on another rank shows up there as AllReduce wait, not as data-load time."
         }
     )
     synthetic_samples: int = field(
@@ -1200,17 +1216,20 @@ def main():
         tokenizer, pad_to_multiple_of=8, return_tensors="pt", padding=True
     )
     logger.info("Using data collator of type {}".format(data_collator.__class__.__name__))
-    if data_args.dataload_delay_ms > 0:
+    delay_here = data_args.dataload_delay_rank < 0 or data_args.dataload_delay_rank == int(os.environ.get("RANK", 0))
+    if data_args.dataload_delay_ms > 0 and delay_here:
         # Data-bound control: a known delay per micro-batch, spent where the DataLoader builds the batch, so the
         # profile's data-load time can be checked against it (expected per optimizer step: delay x accumulation,
         # with --dataloader_num_workers 0; worker prefetching hides part of it otherwise).
+        # With --dataload_delay_rank only that rank sleeps (single-straggler test).
         base_collator, delay_s = data_collator, data_args.dataload_delay_ms / 1000.0
 
         def data_collator(features):
             time.sleep(delay_s)
             return base_collator(features)
 
-        logger.info(f"Data-bound control: {data_args.dataload_delay_ms} ms injected per micro-batch")
+        logger.info(f"Data-bound control: {data_args.dataload_delay_ms} ms injected per micro-batch"
+                    + (f" on rank {data_args.dataload_delay_rank} only" if data_args.dataload_delay_rank >= 0 else ""))
 
     # Load model
     if model_args.model_name_or_path:
@@ -1276,6 +1295,7 @@ def main():
             if data_args.dataload_delay_ms > 0:
                 profiler.extra = {
                     "dataload_delay_ms": data_args.dataload_delay_ms,
+                    "dataload_delay_rank": data_args.dataload_delay_rank,   # -1: every rank
                     "dataload_delay_expected_s_per_step":
                         data_args.dataload_delay_ms / 1000.0 * training_args.gradient_accumulation_steps,
                     "dataloader_num_workers": training_args.dataloader_num_workers,

@@ -26,6 +26,17 @@ import (
 // fitted by least squares to the measured AllReduce time per step of multi-node runs
 // on the same machine type. The offline prototype is CommModel in
 // script/solver_whatif.py; both implement the same equations.
+//
+// A second form of AR(n), selected with scalingModel "bytes":
+//
+//	AR(n) = S * (a + b * (n-2))    for n >= 2, 0 at n = 1
+//
+// Time proportional to the bytes exchanged, with a per-byte cost a at two nodes that
+// grows by b for every further node. Zero at one node and proportionality to the bytes
+// follow from the algorithm and from the measured bf16 runs (AllReduce time halves
+// with the bytes); the linear growth is fitted, not derived: the ring cost model above
+// predicts a per-byte cost that levels off, and a per-hop term that does not shrink
+// with the bytes, and the E3 series contradicted both (docs/PROJECT.md section 2).
 
 // commParams holds a fitted communication-aware model for one job.
 type commParams struct {
@@ -38,9 +49,13 @@ type commParams struct {
 	invBandwidth      float64 // 1/B: seconds per GB on the wire
 	serialMulti       float64 // serial seconds for n > 1
 	serialSingle      float64 // serial seconds for n = 1
-	hasMulti          bool
-	hasSingle         bool
-	networkRuns       int // multi-node runs the network fit used
+	// form selects AR(n): commFormRing (L and 1/B) or commFormBytes (byteCost, byteGrowth).
+	form        string
+	byteCost    float64 // a: seconds per GB on the wire at two nodes
+	byteGrowth  float64 // b: seconds per GB added by every node beyond two
+	hasMulti    bool
+	hasSingle   bool
+	networkRuns int // multi-node runs the network fit used
 }
 
 // wireFactor is the fraction of the fp32 gradient volume sent for a dtype.
@@ -55,10 +70,19 @@ func (c *commParams) allReduce(n float64) float64 {
 	if n <= 1 {
 		return 0
 	}
+	if c.form == commFormBytes {
+		return c.gradBytes * c.wireFactor / 1e9 * (c.byteCost + c.byteGrowth*(n-2))
+	}
 	hops := 2 * (n - 1)
 	gb := 2 * (n - 1) / n * c.gradBytes * c.wireFactor / 1e9
 	return hops*c.latency + gb*c.invBandwidth
 }
+
+// Forms of the AllReduce cost (commParams.form).
+const (
+	commFormRing  = "ring"
+	commFormBytes = "bytes"
+)
 
 func (c *commParams) serial(n float64) float64 {
 	switch {
@@ -81,6 +105,10 @@ func (c *commParams) predict(n float64) float64 {
 
 // describe is the parameter summary for events and logs.
 func (c *commParams) describe() string {
+	if c.form == commFormBytes {
+		return fmt.Sprintf("compute %.2fs + dataload %.3fs per step, AllReduce %.3fs/GB at 2 nodes + %.3fs/GB per further node from %d multi-node runs, serial %.0fs",
+			c.compute, c.dataload, c.byteCost, c.byteGrowth, c.networkRuns, c.serial(2))
+	}
 	bw := "unknown"
 	if c.invBandwidth > 0 {
 		bw = fmt.Sprintf("%.0f MB/s", 1e3/c.invBandwidth)
@@ -136,6 +164,13 @@ func parseStepEntry(h trainingv1.DistributedTrainingHistorySpec) (stepEntry, boo
 // jobDtype is the gradient dtype of the job being solved. Returns nil and the reason
 // when the history cannot support the model.
 func estimateCommModel(series, network []trainingv1.DistributedTrainingHistorySpec, jobDtype string) (*commParams, string) {
+	return estimateCommModelForm(series, network, jobDtype, commFormRing)
+}
+
+// estimateCommModelForm is estimateCommModel with the form of the AllReduce cost chosen.
+func estimateCommModelForm(
+	series, network []trainingv1.DistributedTrainingHistorySpec, jobDtype, form string,
+) (*commParams, string) {
 	var es []stepEntry
 	for _, h := range series {
 		if e, ok := parseStepEntry(h); ok {
@@ -155,7 +190,7 @@ func estimateCommModel(series, network []trainingv1.DistributedTrainingHistorySp
 		return nil, "no multi-node run of this machine type carries per-step measurements"
 	}
 
-	cp := &commParams{wireFactor: wireFactor(jobDtype), networkRuns: len(net)}
+	cp := &commParams{wireFactor: wireFactor(jobDtype), networkRuns: len(net), form: form}
 	var multiSer, singleSer []float64
 	for _, e := range es {
 		cp.compute += e.compute
@@ -181,11 +216,49 @@ func estimateCommModel(series, network []trainingv1.DistributedTrainingHistorySp
 	if len(singleSer) > 0 {
 		cp.serialSingle, cp.hasSingle = average(singleSer), true
 	}
+	if form == commFormBytes {
+		cp.byteCost, cp.byteGrowth = fitBytes(net)
+		if cp.byteCost <= 0 {
+			return nil, "network fit failed (no positive per-byte cost)"
+		}
+		return cp, ""
+	}
 	cp.latency, cp.invBandwidth = fitNetwork(net)
 	if cp.invBandwidth <= 0 {
 		return nil, "network fit failed (no positive bandwidth)"
 	}
 	return cp, ""
+}
+
+// fitBytes fits AR = gb*a + gb*(n-2)*b by least squares, gb = wire bytes in GB. Two
+// parameters need two distinct node counts and a > 0, b >= 0; otherwise b = 0 and a is
+// fitted through the origin.
+func fitBytes(net []stepEntry) (byteCost, byteGrowth float64) {
+	var sxx, syy, sxy, sxt, syt float64
+	distinct := map[float64]bool{}
+	for _, e := range net {
+		x := e.gradBytes * e.wireFraction / 1e9
+		y := x * (e.nodes - 2)
+		sxx += x * x
+		syy += y * y
+		sxy += x * y
+		sxt += x * e.ar
+		syt += y * e.ar
+		distinct[e.nodes] = true
+	}
+	if len(distinct) >= 2 {
+		if det := sxx*syy - sxy*sxy; det > 0 {
+			a := (syy*sxt - sxy*syt) / det
+			b := (sxx*syt - sxy*sxt) / det
+			if a > 0 && b >= 0 {
+				return a, b
+			}
+		}
+	}
+	if sxx == 0 {
+		return 0, 0
+	}
+	return sxt / sxx, 0
 }
 
 // fitNetwork fits AR = hops*L + gb*invB by least squares, where hops = 2(n-1) and

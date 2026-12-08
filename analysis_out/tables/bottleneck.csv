@@ -8,7 +8,6 @@ e1-n5-b16,5,0.355,0.636,0.008,communication-bound,0.245,communication-bound,yes
 e1-n7-b16,7,0.317,0.677,0.006,communication-bound,0.283,communication-bound,yes
 e1-n10-b16,10,0.241,0.753,0.006,communication-bound,0.359,communication-bound,yes
 e2-n1,1,0.985,0.000,0.015,compute-bound,0.385,compute-bound,yes
-e2-n1-warmup2,1,0.979,0.000,0.020,compute-bound,0.379,compute-bound,yes
 e2-n2,2,0.476,0.516,0.008,communication-bound,0.124,communication-bound,yes
 e2-n2-cold,2,0.475,0.514,0.011,communication-bound,0.125,communication-bound,yes
 e2-n2-rep,2,0.474,0.517,0.009,communication-bound,0.126,communication-bound,yes

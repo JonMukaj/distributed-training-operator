@@ -74,6 +74,7 @@ func main() {
 
 		defaultCalibrationNodes        int
 		gpuMissingGrace                time.Duration
+		jobStartTimeout                time.Duration
 		machineCostsConfigMapName      string
 		machineCostsConfigMapNamespace string
 		nodeServiceAccount             string
@@ -119,6 +120,9 @@ func main() {
 	flag.DurationVar(&gpuMissingGrace, "gpu-missing-grace", 10*time.Minute,
 		"How long a node of a GPU job's pool may be Ready without an allocatable GPU before the job fails "+
 			"and its pool is deleted (the device plugin normally needs about 2 min).")
+	flag.DurationVar(&jobStartTimeout, "job-start-timeout", 30*time.Minute,
+		"How long a submitted backend job may stay without starting to run before the run fails and its "+
+			"node pool is deleted (negative disables the check).")
 	flag.StringVar(&machineCostsConfigMapName, "machine-costs-configmap", "machine-costs",
 		"Name of the ConfigMap containing per-machine-type hourly costs (used by the topology solver and cost tracking).")
 	flag.StringVar(&machineCostsConfigMapNamespace, "machine-costs-namespace", "distributed-training-system",
@@ -236,6 +240,7 @@ func main() {
 		nodeServiceAccount,
 	)
 	reconciler.GPUMissingGrace = gpuMissingGrace
+	reconciler.JobStartTimeout = jobStartTimeout
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to set up DistributedTraining controller")

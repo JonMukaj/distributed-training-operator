@@ -36,7 +36,7 @@ no faster than one.
 |---|---|---|
 | Nodes Provisioned | `distributedtraining_nodes_provisioned` | pool size when Ready (objective runs: the solver's choice) |
 | Actual Cost (USD) | `distributedtraining_cost_usd_actual` | nodes × price/h × (provisioning + training)/3600 |
-| Training Duration | `distributedtraining_training_seconds` | PyTorchJob `Running` → `completionTime` |
+| Training Duration | `distributedtraining_training_seconds` | PyTorchJob `Running` → `completionTime`; `Running` = master pod running, so multi-node runs include ~45-60 s of worker start-up (PROJECT.md §5) |
 | Collection Duration | `distributedtraining_collection_seconds` | reading results from the PVC; should stay in seconds |
 | Provisioning Duration | `distributedtraining_provisioning_seconds` | pool request → all nodes Ready **and** `nvidia.com/gpu` allocatable (VM ~5 min + GPU plugin ~2 min) |
 
@@ -115,8 +115,9 @@ data load → communication-bound (2); else data-bound (3). Authoritative: `stat
 
 ## 8. Quality & Lifecycle
 
-- **Perplexity**: `training_metric{metric="perplexity"}` = exp(eval_loss). LoRA 4.6-4.7; WikiText about 21; the
-  synthetic value (~50,000) is meaningless and shown for completeness.
+- **Perplexity**: `training_metric{metric="perplexity"}` = exp(eval_loss). LoRA 4.6-4.7; WikiText 13.97-15.41
+  (archived E2 runs, rising with n; an earlier "about 21" did not match them); the synthetic value (~50,000) is
+  meaningless and shown for completeness.
 - **Runs reaching Succeeded / Failed**: count of CRs that entered each phase. Every Failed gets a line in
   `results/<RUN>/notes.txt`.
 

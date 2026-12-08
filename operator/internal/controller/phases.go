@@ -21,6 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	trainingv1 "github.com/JonMukaj/distributed-training-operator/api/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const requeueAfter = 20 * time.Second
@@ -199,11 +201,10 @@ func (r *DistributedTrainingReconciler) reconcileProvisioning(
 	// Operation already in flight — poll for completion.
 	done, err := r.Cloud.IsOperationDone(ctx, job.Status.GKEOperationID)
 	if err != nil {
-		// Creation failed — delete the (partially-created) pool before going terminal.
-		if _, delErr := r.Cloud.DeleteNodePool(ctx, poolName); delErr != nil {
-			logger.Error(delErr, "failed to delete node pool after failed creation", "pool", poolName)
-		}
-		return r.setFailed(ctx, job, "node pool creation operation failed", err)
+		// Creation failed — delete the (partially-created) pool; reconcileFailed
+		// retries the delete until the cloud accepts it.
+		return r.failAndTearDown(ctx, job, poolName,
+			fmt.Sprintf("node pool creation operation failed: %v", err))
 	}
 	if !done {
 		logger.Info("waiting for node pool creation", "operation", job.Status.GKEOperationID)
@@ -369,6 +370,18 @@ func nodeReadyForJob(node map[string]any, requireGPU bool) bool {
 	return err == nil && q.Value() >= 1
 }
 
+// defaultJobStartTimeout is how long a submitted backend job may stay without
+// its Running condition before the run fails; --job-start-timeout overrides it
+// (negative disables the check).
+const defaultJobStartTimeout = 30 * time.Minute
+
+func (r *DistributedTrainingReconciler) jobStartTimeout() time.Duration {
+	if r.JobStartTimeout == 0 {
+		return defaultJobStartTimeout
+	}
+	return r.JobStartTimeout
+}
+
 // defaultGPUMissingGrace is how long a node may stay kubelet-Ready without an
 // allocatable GPU before the run fails. The NVIDIA device plugin normally needs
 // ~2 min after a node joins; --gpu-missing-grace overrides it.
@@ -455,12 +468,16 @@ func (r *DistributedTrainingReconciler) gpuMissingNodesInPool(ctx context.Contex
 	return gpuMissingNodes(nodes, now, r.gpuMissingGrace()), nil
 }
 
-// failProvisioningAndTearDown fails the job and starts the node pool deletion in
-// the same status write. A Failed job is terminal and nothing else would delete
-// its pool before the CR itself is deleted, so without this a provisioning failure
-// kept the nodes billing. The delete operation is recorded as TeardownOperationID,
-// so deleting the CR later waits for this deletion instead of starting another.
-func (r *DistributedTrainingReconciler) failProvisioningAndTearDown(
+// failAndTearDown fails a job whose node pool exists and starts the pool
+// deletion in the same status write. A Failed job is otherwise terminal, so
+// without this the nodes kept billing until the CR itself was deleted. If the
+// cloud refuses the delete call now, status.poolTeardown stays Pending and
+// reconcileFailed retries it; once accepted, the operation is recorded as
+// TeardownOperationID and reconcileFailed waits for the cloud to confirm it and
+// removes the leftover Node objects. Use it only for failures after the pool
+// was created by this job (Provisioning with a create operation, Ready,
+// Running): deleting by name before that could remove someone else's pool.
+func (r *DistributedTrainingReconciler) failAndTearDown(
 	ctx context.Context,
 	job *trainingv1.DistributedTraining,
 	poolName, reason string,
@@ -468,21 +485,110 @@ func (r *DistributedTrainingReconciler) failProvisioningAndTearDown(
 	logger := log.FromContext(ctx)
 	base := job.DeepCopy()
 	opID, err := r.Cloud.DeleteNodePool(ctx, poolName)
-	if err != nil {
-		logger.Error(err, "Could not delete node pool after the provisioning failure; deleting the CR retries it", "pool", poolName)
-		reason += " (node pool deletion failed: delete the CR to retry it)"
-	} else {
-		logger.Info("Started node pool deletion after the provisioning failure", "pool", poolName, "operation", opID)
+	switch {
+	case err == nil:
+		logger.Info("Started node pool deletion after the failure", "pool", poolName, "operation", opID)
 		job.Status.TeardownOperationID = opID
+		job.Status.PoolTeardown = trainingv1.PoolTeardownDeleting
 		reason += "; node pool deletion started"
+	case status.Code(err) == codes.NotFound:
+		// Pool already gone; only the Node objects may be left.
+		job.Status.PoolTeardown = trainingv1.PoolTeardownDeleting
+	default:
+		logger.Error(err, "Could not delete node pool after the failure, will retry", "pool", poolName)
+		job.Status.PoolTeardown = trainingv1.PoolTeardownPending
+		reason += "; node pool deletion refused, retrying"
 	}
 	r.Recorder.Event(job, corev1.EventTypeWarning, "Failed", reason)
+	now := metav1.Now()
 	job.Status.Phase = trainingv1.PhaseFailed
 	job.Status.Message = reason
+	job.Status.FinishTime = &now
+	job.Status.GKEOperationID = ""
 	if perr := r.Status().Patch(ctx, job, client.MergeFrom(base)); perr != nil {
 		return ctrl.Result{}, fmt.Errorf("patching Failed status: %w", perr)
 	}
+	// Status writes do not trigger a reconcile (GenerationChangedPredicate).
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// failProvisioningAndTearDown is failAndTearDown for the Provisioning phase.
+func (r *DistributedTrainingReconciler) failProvisioningAndTearDown(
+	ctx context.Context,
+	job *trainingv1.DistributedTraining,
+	poolName, reason string,
+) (ctrl.Result, error) {
+	return r.failAndTearDown(ctx, job, poolName, reason)
+}
+
+// poolTeardownRetry is the retry interval while the cloud refuses the delete
+// call (e.g. Hyperstack "cluster is reconciling").
+const poolTeardownRetry = 30 * time.Second
+
+// continuePoolTeardown drives status.poolTeardown from Pending or Deleting to
+// Done. It is called on every reconcile of a Failed job, and of a Succeeded job
+// whose Collecting-phase delete call was refused.
+func (r *DistributedTrainingReconciler) continuePoolTeardown(
+	ctx context.Context,
+	job *trainingv1.DistributedTraining,
+) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	poolName := r.nodePoolName(job)
+
+	if job.Status.PoolTeardown == trainingv1.PoolTeardownPending {
+		opID, err := r.Cloud.DeleteNodePool(ctx, poolName)
+		if err != nil && status.Code(err) != codes.NotFound {
+			logger.Error(err, "Could not delete node pool, will retry", "pool", poolName)
+			return ctrl.Result{RequeueAfter: poolTeardownRetry}, nil
+		}
+		patch := client.MergeFrom(job.DeepCopy())
+		job.Status.TeardownOperationID = opID // "" when the pool was already gone
+		job.Status.PoolTeardown = trainingv1.PoolTeardownDeleting
+		if perr := r.Status().Patch(ctx, job, patch); perr != nil {
+			return ctrl.Result{}, fmt.Errorf("recording node pool delete operation: %w", perr)
+		}
+		logger.Info("Started node pool deletion", "pool", poolName, "operation", opID)
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
+
+	if op := job.Status.TeardownOperationID; op != "" {
+		done, err := r.Cloud.IsOperationDone(ctx, op)
+		if err != nil {
+			logger.Error(err, "Could not poll node pool deletion operation", "operation", op)
+		}
+		if err != nil || !done {
+			return ctrl.Result{RequeueAfter: requeueAfter}, nil
+		}
+	}
+	// The cloud no longer has the pool; drop the Node objects it may have left.
+	if !r.finishNodeCleanup(ctx, job, poolName) {
+		return ctrl.Result{RequeueAfter: nodeCleanupRequeue}, nil
+	}
+	patch := client.MergeFrom(job.DeepCopy())
+	job.Status.PoolTeardown = trainingv1.PoolTeardownDone
+	job.Status.NodePoolSize = 0
+	if perr := r.Status().Patch(ctx, job, patch); perr != nil {
+		return ctrl.Result{}, fmt.Errorf("recording node pool teardown: %w", perr)
+	}
+	logger.Info("Deleted node pool", "pool", poolName, "phase", job.Status.Phase)
+	r.Recorder.Event(job, corev1.EventTypeNormal, "NodePoolDeleted",
+		fmt.Sprintf("node pool %s deleted after the job ended in %s", poolName, job.Status.Phase))
 	return ctrl.Result{}, nil
+}
+
+// reconcileFailed finishes the node pool removal of a failed job. A job that
+// failed before it created a pool (status.poolTeardown empty) is terminal.
+func (r *DistributedTrainingReconciler) reconcileFailed(
+	ctx context.Context,
+	job *trainingv1.DistributedTraining,
+) (ctrl.Result, error) {
+	switch job.Status.PoolTeardown {
+	case trainingv1.PoolTeardownPending, trainingv1.PoolTeardownDeleting:
+		return r.continuePoolTeardown(ctx, job)
+	default:
+		log.FromContext(ctx).Info("job is in terminal state", "phase", job.Status.Phase)
+		return ctrl.Result{}, nil
+	}
 }
 
 // countReadyNodesInPool lists nodes by the provider's label key and counts
@@ -525,7 +631,7 @@ func (r *DistributedTrainingReconciler) reconcileReady(
 
 	b, err := r.getBackend(job)
 	if err != nil {
-		return r.setFailed(ctx, job, "unsupported backend", err)
+		return r.failAndTearDown(ctx, job, r.nodePoolName(job), fmt.Sprintf("unsupported backend: %v", err))
 	}
 
 	// Guarantee the generated manifest targets the ephemeral pool that was
@@ -537,18 +643,20 @@ func (r *DistributedTrainingReconciler) reconcileReady(
 
 	obj, err := b.GenerateManifest(job)
 	if err != nil {
-		return r.setFailed(ctx, job, "failed to build job manifest", err)
+		return r.failAndTearDown(ctx, job, r.nodePoolName(job), fmt.Sprintf("failed to build job manifest: %v", err))
 	}
 
 	if err := r.applyJob(ctx, job, obj); err != nil {
 		if apierrors.IsInvalid(err) {
-			return r.setFailed(ctx, job, "invalid job manifest", err)
+			return r.failAndTearDown(ctx, job, r.nodePoolName(job), fmt.Sprintf("invalid job manifest: %v", err))
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to apply job manifest: %w", err)
 	}
 
 	patch := client.MergeFrom(job.DeepCopy())
 	job.Status.JobName = obj.GetName()
+	submitted := metav1.Now()
+	job.Status.JobSubmittedAt = &submitted
 	// Note: TrainingStartTime is NOT set here. It's set in reconcileRunning
 	// from the backend's own start-time (e.g. PyTorchJob.status.startTime),
 	// so `training_seconds` reflects pod runtime only and excludes image pull
@@ -601,7 +709,7 @@ func (r *DistributedTrainingReconciler) reconcileRunning(
 
 	b, err := r.getBackend(job)
 	if err != nil {
-		return r.setFailed(ctx, job, "unsupported backend", err)
+		return r.failAndTearDown(ctx, job, r.nodePoolName(job), fmt.Sprintf("unsupported backend: %v", err))
 	}
 
 	phase, message, err := b.GetPhase(ctx, r.Client, job.Namespace, job.Status.JobName)
@@ -622,16 +730,17 @@ func (r *DistributedTrainingReconciler) reconcileRunning(
 			}
 			return r.reconcileReady(ctx, job)
 		}
-		return r.setFailed(ctx, job,
-			fmt.Sprintf("backend job %q was deleted externally (set restartPolicy=OnFailure to auto-recreate)", job.Status.JobName),
-			nil)
+		return r.failAndTearDown(ctx, job, r.nodePoolName(job),
+			fmt.Sprintf("backend job %q was deleted externally (set restartPolicy=OnFailure to auto-recreate)", job.Status.JobName))
 	}
 
 	// Set TrainingStartTime from the backend's own start time the first time
 	// we can read it. For PyTorch that is the moment the PyTorchJob's Running
-	// condition became true (all replica pods running), so pod scheduling and
-	// image pull are excluded from `training_seconds`. (status.startTime would
-	// NOT do: Kubeflow sets it when the job object is created.)
+	// condition became true, which Kubeflow v1.7.0 sets when the MASTER pod is
+	// running. The master's scheduling and image pull are excluded from
+	// `training_seconds`; on multi-node jobs the workers' start-up is included
+	// (see GetStartTime in the PyTorch backend). (status.startTime would NOT do:
+	// Kubeflow sets it when the job object is created.)
 	if job.Status.TrainingStartTime == nil {
 		pjStart, startErr := b.GetStartTime(ctx, r.Client, job.Namespace, job.Status.JobName)
 		if startErr != nil {
@@ -650,8 +759,17 @@ func (r *DistributedTrainingReconciler) reconcileRunning(
 	case "Succeeded":
 		return r.setPhase(ctx, job, trainingv1.PhaseCollecting, "job completed — collecting results")
 	case "Failed":
-		return r.setFailed(ctx, job, "job failed: "+message, nil)
+		return r.failAndTearDown(ctx, job, r.nodePoolName(job), "job failed: "+message)
 	default:
+		// The backend job exists but never started running: pods that cannot
+		// schedule (wrong pool label, no GPU left) or an image that never pulls
+		// would otherwise keep the pool billing with no end.
+		if timeout := r.jobStartTimeout(); timeout > 0 && job.Status.TrainingStartTime == nil &&
+			job.Status.JobSubmittedAt != nil && time.Since(job.Status.JobSubmittedAt.Time) > timeout {
+			return r.failAndTearDown(ctx, job, r.nodePoolName(job),
+				fmt.Sprintf("backend job %q did not start running within %s of being submitted (%s)",
+					job.Status.JobName, timeout, message))
+		}
 		logger.V(1).Info("job still running")
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
@@ -699,14 +817,8 @@ func (r *DistributedTrainingReconciler) reconcileCollecting(
 	// reader pod runs against the NFS server, which lives on a separate node
 	// pool — deleting the worker pool does not affect data availability. This
 	// removes the collection cycle from billable worker-node time.
-	poolName := r.nodePoolName(job)
-	if opID, err := r.Cloud.DeleteNodePool(ctx, poolName); err != nil {
-		logger.Error(err, "failed to delete node pool", "pool", poolName)
-	} else {
-		logger.Info("node pool deletion started", "pool", poolName, "operation", opID)
-		deletePatch := client.MergeFrom(job.DeepCopy())
-		job.Status.GKEOperationID = opID
-		_ = r.Status().Patch(ctx, job, deletePatch)
+	if err := r.startPoolDeletion(ctx, job); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	collectionStart := time.Now()
@@ -811,6 +923,33 @@ func (r *DistributedTrainingReconciler) reconcileCollecting(
 		fmt.Sprintf("job complete — %d metrics collected", len(results.Metrics)))
 }
 
+// startPoolDeletion fires the node pool deletion at the start of Collecting and
+// records its operation ID. A refused call is recorded as poolTeardown=Pending
+// so reconcileSucceeded retries it; nothing has been collected at this point,
+// so returning an error (a failed status patch) only repeats this step.
+func (r *DistributedTrainingReconciler) startPoolDeletion(ctx context.Context, job *trainingv1.DistributedTraining) error {
+	logger := log.FromContext(ctx)
+	poolName := r.nodePoolName(job)
+	opID, err := r.Cloud.DeleteNodePool(ctx, poolName)
+	if err == nil {
+		logger.Info("node pool deletion started", "pool", poolName, "operation", opID)
+		deletePatch := client.MergeFrom(job.DeepCopy())
+		job.Status.GKEOperationID = opID
+		_ = r.Status().Patch(ctx, job, deletePatch)
+		return nil
+	}
+	if status.Code(err) == codes.NotFound || job.Status.PoolTeardown != "" {
+		return nil
+	}
+	logger.Error(err, "Could not delete node pool, will retry after collection", "pool", poolName)
+	pendingPatch := client.MergeFrom(job.DeepCopy())
+	job.Status.PoolTeardown = trainingv1.PoolTeardownPending
+	if perr := r.Status().Patch(ctx, job, pendingPatch); perr != nil {
+		return fmt.Errorf("recording pending node pool deletion: %w", perr)
+	}
+	return nil
+}
+
 // computeBoundThreshold is the compute-fraction above which a run is classified
 // compute-bound regardless of the comm/data split.
 const computeBoundThreshold = 0.6
@@ -902,6 +1041,11 @@ func (r *DistributedTrainingReconciler) reconcileSucceeded(
 	logger := log.FromContext(ctx)
 
 	if job.Status.GKEOperationID == "" {
+		// The Collecting-phase delete call was refused: retry it here.
+		if job.Status.PoolTeardown == trainingv1.PoolTeardownPending ||
+			job.Status.PoolTeardown == trainingv1.PoolTeardownDeleting {
+			return r.continuePoolTeardown(ctx, job)
+		}
 		logger.Info("job is in terminal state", "phase", job.Status.Phase)
 		return ctrl.Result{}, nil
 	}

@@ -19,6 +19,7 @@ import (
 type recordingCloud struct {
 	done        map[string]bool // operation ID → IsOperationDone result
 	deleteCalls []string
+	deleteErr   error // when set, DeleteNodePool records the call and refuses it
 }
 
 func (c *recordingCloud) CreateNodePool(context.Context, string, cloud.NodePoolConfig) (string, error) {
@@ -26,6 +27,9 @@ func (c *recordingCloud) CreateNodePool(context.Context, string, cloud.NodePoolC
 }
 func (c *recordingCloud) DeleteNodePool(_ context.Context, pool string) (string, error) {
 	c.deleteCalls = append(c.deleteCalls, pool)
+	if c.deleteErr != nil {
+		return "", c.deleteErr
+	}
 	return "delete:" + pool, nil
 }
 func (c *recordingCloud) IsOperationDone(_ context.Context, op string) (bool, error) {

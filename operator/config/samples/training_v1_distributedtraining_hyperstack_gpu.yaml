@@ -249,6 +249,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f   # Hub commit of main since 2023-07-09; pinned 2026-12-08 (args are not in the config hash)
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -341,6 +342,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -434,6 +436,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -527,6 +530,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -620,6 +624,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -733,6 +738,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes
@@ -803,16 +809,16 @@ spec:
 apiVersion: training.distributedtraining.io/v1
 kind: DistributedTraining
 metadata:
-  name: e2-n1-pythia410m
+  name: e2-n1-pythia410m-warmup
   labels:
-    experiment: e2-n1
+    experiment: e2-n1-warmup
     series: e2
 spec:
   backend: pytorch
   hardware:
     type: gpu
     machineType: n3-A100x1-spot # n3-L40x1
-    nodePoolName: dj-e2-n1             # ≤ 20 chars, unique per CR
+    nodePoolName: dj-e2-n1-warmup             # ≤ 20 chars, unique per CR
   topology:
     nodes: 1
     processesPerNode: 1
@@ -845,6 +851,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -938,6 +945,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1033,6 +1041,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1128,6 +1137,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1223,6 +1233,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1301,6 +1312,7 @@ spec:
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "17m"   # PROVISIONAL - set with script/solver_whatif.py, see header
     maxNodes: 10
+    scalingModel: bytes   # AllReduce = bytes x (a + b(n-2)); needs operator with the bytes model (2026-12-08)
   outputPVCName: distributed-training-output-pvc
   model:
     name: EleutherAI/pythia-410m
@@ -1330,6 +1342,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1406,6 +1419,7 @@ spec:
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "10m"   # PROVISIONAL - set with script/solver_whatif.py, see header
     maxNodes: 10
+    scalingModel: bytes   # AllReduce = bytes x (a + b(n-2)); needs operator with the bytes model (2026-12-08)
   outputPVCName: distributed-training-output-pvc
   model:
     name: EleutherAI/pythia-410m
@@ -1435,6 +1449,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1509,6 +1524,7 @@ spec:
   objective:                         # no explicit topology: the solver resolves it
     targetTime: "6m"   # PROVISIONAL - set with script/solver_whatif.py, see header
     maxNodes: 10
+    scalingModel: bytes   # AllReduce = bytes x (a + b(n-2)); needs operator with the bytes model (2026-12-08)
   outputPVCName: distributed-training-output-pvc
   model:
     name: EleutherAI/pythia-410m
@@ -1538,6 +1554,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1637,6 +1654,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=wikitext
       - --dataset_config_name=wikitext-103-raw-v1
@@ -1734,6 +1752,7 @@ spec:
     - --master_port=23456
     - /workspace/scripts/finetune.py
     - --model_name_or_path=EleutherAI/pythia-410m
+    - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
     - --output_dir=/mnt/output/checkpoints
     - --dataset_name=synthetic
     - --synthetic_samples=50000
@@ -1830,6 +1849,7 @@ spec:
     - --master_port=23456
     - /workspace/scripts/finetune.py
     - --model_name_or_path=EleutherAI/pythia-410m
+    - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
     - --output_dir=/mnt/output/checkpoints
     - --dataset_name=synthetic
     - --synthetic_samples=50000
@@ -1926,6 +1946,7 @@ spec:
     - --master_port=23456
     - /workspace/scripts/finetune.py
     - --model_name_or_path=EleutherAI/pythia-410m
+    - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
     - --output_dir=/mnt/output/checkpoints
     - --dataset_name=synthetic
     - --synthetic_samples=50000
@@ -2022,6 +2043,7 @@ spec:
     - --master_port=23456
     - /workspace/scripts/finetune.py
     - --model_name_or_path=EleutherAI/pythia-410m
+    - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
     - --output_dir=/mnt/output/checkpoints
     - --dataset_name=synthetic
     - --synthetic_samples=50000
@@ -2065,8 +2087,8 @@ spec:
       value: "1"
     - name: NCCL_DEBUG
       value: INFO
-    # - name: NCCL_DEBUG_SUBSYS
-    #   value: TUNING
+    - name: NCCL_DEBUG_SUBSYS   # algorithm/protocol choice at 10 nodes (never logged above 2); save the master log while the run is alive
+      value: TUNING
 ---
 # ---------------------------------------------------------------------------
 # dbc-n1: data-bound CONTROL, 1 node. Validates the data-load timer and the bottleneck
@@ -2122,6 +2144,7 @@ spec:
       - --master_port=23456
       - /workspace/scripts/finetune.py
       - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
       - --output_dir=/mnt/output/checkpoints
       - --dataset_name=synthetic
       - --synthetic_samples=50000          # fixed total work; identical at 1/2/5/7/10 nodes

@@ -2,6 +2,7 @@ package pytorch
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +165,61 @@ func TestRunningSince(t *testing.T) {
 	if _, err = runningSince([]any{cond("Running", "True", "yesterday")}); err == nil {
 		t.Fatalf("expected parse error for a bad timestamp")
 	}
+}
+
+// TestManifestRendezvousAndRestartPolicy locks two Kubeflow v1.7.0 details:
+// torchrun gets the node-level PET_NNODES / PET_NODE_RANK (WORLD_SIZE would be
+// pods x nprocPerNode), and the pod template carries no restartPolicy (Kubeflow
+// overwrites it with the replica-level OnFailure and warns on every pod).
+func TestManifestRendezvousAndRestartPolicy(t *testing.T) {
+	job := &trainingv1.DistributedTraining{}
+	job.Name = "dj-manifest-test"
+	job.Namespace = "default"
+	job.Spec.Backend = trainingv1.BackendPyTorch
+	job.Spec.Hardware.Type = trainingv1.HardwareGPU
+	job.Spec.Hardware.NodePoolName = "dj-m"
+	job.Spec.Topology = trainingv1.TopologySpec{Nodes: 2, ProcessesPerNode: 1}
+	job.Spec.PytorchSpec = &trainingv1.PytorchSpec{Image: "img"}
+	job.Spec.Training = &trainingv1.TrainingSpec{BatchSize: 4, LearningRate: "2e-5", Epochs: 1}
+
+	obj, err := New("").GenerateManifest(job)
+	if err != nil {
+		t.Fatalf("GenerateManifest: %v", err)
+	}
+	specs := unstructuredMap(obj.Object, "spec", "pytorchReplicaSpecs")
+	for _, rtype := range []string{"Master", "Worker"} {
+		r, ok := specs[rtype].(map[string]any)
+		if !ok {
+			t.Fatalf("%s replica missing: %v", rtype, specs)
+		}
+		if r["restartPolicy"] != "OnFailure" {
+			t.Errorf("%s replica restartPolicy = %v, want OnFailure", rtype, r["restartPolicy"])
+		}
+		podSpec := unstructuredMap(r, "template", "spec")
+		if rp, set := podSpec["restartPolicy"]; set {
+			t.Errorf("%s pod template restartPolicy = %v, want unset", rtype, rp)
+		}
+		c := podSpec["containers"].([]any)[0].(map[string]any)
+		args, _ := json.Marshal(c["args"])
+		for _, want := range []string{"--nnodes=$(PET_NNODES)", "--node_rank=$(PET_NODE_RANK)"} {
+			if !strings.Contains(string(args), want) {
+				t.Errorf("%s args %s missing %q", rtype, args, want)
+			}
+		}
+		if strings.Contains(string(args), "WORLD_SIZE") {
+			t.Errorf("%s args still use WORLD_SIZE: %s", rtype, args)
+		}
+	}
+}
+
+// unstructuredMap walks nested maps along path; nil if any step is missing.
+func unstructuredMap(m map[string]any, path ...string) map[string]any {
+	for _, p := range path {
+		next, ok := m[p].(map[string]any)
+		if !ok {
+			return nil
+		}
+		m = next
+	}
+	return m
 }

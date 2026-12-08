@@ -256,6 +256,9 @@ type modelParams struct {
 // scalingModelName is the model predT uses for these parameters.
 func (mp modelParams) scalingModelName() string {
 	if mp.comm != nil {
+		if mp.comm.form == commFormBytes {
+			return scalingModelBytes
+		}
 		return scalingModelCommunication
 	}
 	return scalingModelAmdahl
@@ -265,6 +268,7 @@ const (
 	scalingModelAuto          = "auto"
 	scalingModelAmdahl        = "amdahl"
 	scalingModelCommunication = "communication"
+	scalingModelBytes         = "bytes"
 )
 
 // estimateModel computes alpha, p_baseline, W, and T_provision_avg from history entries.
@@ -577,22 +581,27 @@ func (r *DistributedTrainingReconciler) selectScalingModel(
 	if err != nil {
 		reason = "listing history for the network fit: " + err.Error()
 	} else {
-		cp, reason = estimateCommModel(history, network, gradCommDtype(job.Spec.PytorchSpec))
+		form := commFormRing
+		if mode == scalingModelBytes {
+			form = commFormBytes
+		}
+		cp, reason = estimateCommModelForm(history, network, gradCommDtype(job.Spec.PytorchSpec), form)
 	}
 	if cp == nil {
 		evType := corev1.EventTypeNormal
-		if mode == scalingModelCommunication {
+		if mode == scalingModelCommunication || mode == scalingModelBytes {
 			evType = corev1.EventTypeWarning
 		}
 		r.Recorder.Event(job, evType, "ScalingModel",
-			fmt.Sprintf("amdahl (communication-aware model unavailable: %s): alpha=%.3f", reason, mp.alpha))
+			fmt.Sprintf("amdahl (%s model unavailable: %s): alpha=%.3f", mode, reason, mp.alpha))
 		logger.Info("scaling model: amdahl", "reason", reason, "alpha", mp.alpha)
 		return
 	}
 	mp.comm = cp
-	r.Recorder.Event(job, corev1.EventTypeNormal, "ScalingModel", "communication: "+cp.describe())
-	logger.Info("scaling model: communication", "compute", cp.compute, "dataload", cp.dataload,
-		"latency", cp.latency, "invBandwidth", cp.invBandwidth, "serial", cp.serial(2), "networkRuns", cp.networkRuns)
+	r.Recorder.Event(job, corev1.EventTypeNormal, "ScalingModel", mp.scalingModelName()+": "+cp.describe())
+	logger.Info("scaling model: "+mp.scalingModelName(), "compute", cp.compute, "dataload", cp.dataload,
+		"latency", cp.latency, "invBandwidth", cp.invBandwidth, "byteCost", cp.byteCost, "byteGrowth", cp.byteGrowth,
+		"serial", cp.serial(2), "networkRuns", cp.networkRuns)
 }
 
 // ---------------------------------------------------------------------------

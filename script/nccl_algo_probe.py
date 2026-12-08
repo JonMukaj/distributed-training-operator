@@ -61,8 +61,10 @@ def main() -> None:
               f"wire-estimate bandwidth {wire / best / 1e6:.1f} MB/s")
 
     # Which algorithm ran: NCCL names each AllReduce kernel after its algorithm and protocol
-    # (e.g. ..._RING_... or ..._TREE_...). NCCL chooses by message size, and training sends buckets of
-    # about 32 MiB (not the full gradient), so the profiled call uses a bucket-sized tensor.
+    # (e.g. ..._RING_... or ..._TREE_...). NCCL chooses by message size, and training sends DDP buckets
+    # (not the full gradient), so the profiled call uses a bucket-sized tensor. 32 MiB is the measured bucket
+    # size for Pythia-410M (36 of 38 buckets are 32.0-32.05 MiB, measured 2026-12-08): the cap
+    # (bucket_cap_mb, torch default 25 MiB) is overshot because a bucket closes only after it passes the cap.
     from torch.profiler import profile, ProfilerActivity
     bucket = torch.empty(32 * 2**20 // 4, dtype=torch.float32, device="cuda")
     dist.all_reduce(bucket)                       # warm up this size before profiling

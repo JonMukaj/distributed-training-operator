@@ -417,8 +417,12 @@ type ObjectiveSpec struct {
 	// time plus a ring AllReduce cost (latency per hop and bandwidth, fitted to
 	// the multi-node runs of the same machine type); it falls back to amdahl,
 	// with a Warning event, when the history lacks per-step measurements.
+	// "bytes" uses the same measured parts with a different AllReduce cost:
+	// proportional to the bytes exchanged, with a per-byte cost that grows
+	// linearly with the node count beyond two (fitted like communication, same
+	// fallback).
 	// "auto" (the default) uses communication when it can and amdahl otherwise.
-	// +kubebuilder:validation:Enum=auto;amdahl;communication
+	// +kubebuilder:validation:Enum=auto;amdahl;communication;bytes
 	// +optional
 	ScalingModel string `json:"scalingModel,omitempty"`
 }
@@ -583,11 +587,21 @@ type ResolvedTopology struct {
 	// +optional
 	EstimatedCost string `json:"estimatedCost,omitempty"`
 
-	// ScalingModel is the model the solver used: amdahl or communication.
+	// ScalingModel is the model the solver used: amdahl, communication or bytes.
 	// Empty for calibration runs.
 	// +optional
 	ScalingModel string `json:"scalingModel,omitempty"`
 }
+
+// PoolTeardownState is the progress of a node-pool removal that runs outside
+// the Collecting phase (see DistributedTrainingStatus.PoolTeardown).
+type PoolTeardownState string
+
+const (
+	PoolTeardownPending  PoolTeardownState = "Pending"
+	PoolTeardownDeleting PoolTeardownState = "Deleting"
+	PoolTeardownDone     PoolTeardownState = "Done"
+)
 
 // DistributedTrainingStatus defines the observed state of a DistributedTraining.
 type DistributedTrainingStatus struct {
@@ -644,6 +658,24 @@ type DistributedTrainingStatus struct {
 	// +optional
 	TeardownOperationID string `json:"teardownOperationID,omitempty"`
 
+	// PoolTeardown tracks the removal of the node pool of a job that ended
+	// without the normal Collecting-phase deletion being confirmed: a job that
+	// failed after its pool was created, or a succeeded job whose delete call
+	// was refused. Empty: nothing to do. Pending: the delete call still has to
+	// be made (it is retried until the cloud accepts it). Deleting: waiting for
+	// the cloud to confirm and for the leftover Node objects to go. Done: the
+	// pool is gone.
+	// +optional
+	// +kubebuilder:validation:Enum=Pending;Deleting;Done
+	PoolTeardown PoolTeardownState `json:"poolTeardown,omitempty"`
+
+	// JobSubmittedAt records when the backend job was applied. A backend job
+	// that has not started running within the operator's job-start timeout
+	// after this moment (pods that never schedule, an image that never pulls)
+	// fails the run and releases the pool.
+	// +optional
+	JobSubmittedAt *metav1.Time `json:"jobSubmittedAt,omitempty"`
+
 	// NodeCleanupStartedAt marks when the operator first tried to remove the
 	// pool's leftover Node objects after the cloud confirmed the pool deleted.
 	// The kubelet keeps heartbeating for ~40 s after the API reports the group
@@ -680,6 +712,9 @@ type DistributedTraining struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// Spec is immutable after creation: the controller reads it once per phase and fixes the topology
+	// in Pending, so later edits would be silently ignored. Delete and recreate the job to change it.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; delete and recreate the DistributedTraining to change it"
 	Spec   DistributedTrainingSpec   `json:"spec,omitempty"`
 	Status DistributedTrainingStatus `json:"status,omitempty"`
 }

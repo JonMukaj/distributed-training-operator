@@ -18,8 +18,8 @@ The estimator mirrors operator/internal/controller/solver.go (closed form for tw
 distinct node counts, golden-section search with a data-driven bracket for three or
 more; solver never picks fewer than 2 nodes, like binarySearchMinN(2, ...)).
 
-Warm-up runs (directories ending in "-warmup") are skipped: their history entry is
-deleted on the cluster too, so they never reach the solver.
+Warm-up runs (directories ending in "-warmup", "-warmup2", ...) and cold-cache runs ("-cold") are
+skipped: their history entry is deleted on the cluster too, so they never reach the solver.
 """
 import argparse
 import math
@@ -203,16 +203,27 @@ def history_name(path):
     return (items[-1].get("metadata") or {}).get("name", "") if items else ""
 
 
+def is_warmup(run):
+    """Warm-up runs fill the dataset cache; their wall clock is not a measurement. Matches -warmup, -warmup2, ..."""
+    return re.search(r"-warmup\d*$", run) is not None
+
+
+def is_cold(run):
+    """Runs archived as <name>-cold built the dataset cache inside their own training window: the inner loop and
+    the transfer profile are valid, the wall clock is inflated. They stay in the run tables but feed no model."""
+    return re.search(r"-cold\d*$", run) is not None
+
+
 def _json(path):
     import json
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def load(results, only):
+def load(results, only, include_cold=False):
     entries = []
     for hf in sorted(Path(results).glob("*/history.yaml")):
         run = hf.parent.name
-        if run.endswith("-warmup") or (only and run not in only):
+        if is_warmup(run) or (is_cold(run) and not include_cold) or (only and run not in only):
             continue
         s = history_spec(hf)
         cr_path = hf.parent / "cr.yaml"
@@ -265,9 +276,17 @@ def _x(n, grad_bytes):
 
 
 class CommModel:
-    def __init__(self, entries, net_entries=None):
+    def __init__(self, entries, net_entries=None, latency=True, form="ring"):
         """entries: runs of the series (compute, data load, serial, work); net_entries: multi-node runs used
-        for the network fit (default: the multi-node runs among entries)."""
+        for the network fit (default: the multi-node runs among entries). latency=False fits the bandwidth
+        term only (L = 0): the one-parameter baseline of the model comparison."""
+        self.latency = latency
+        # form "ring": ar(n) = 2(n-1) L + 2(n-1)/n S/B (the ring cost model).
+        # form "bytes": ar(n) = S (a + b (n-2)) for n >= 2: time proportional to the bytes exchanged, with a
+        # per-byte cost that grows linearly with the node count. Empirical: zero at one node and proportional
+        # to bytes are derived, the growth term is fitted (operator: scalingModel "bytes").
+        self.form = form
+        self.byte_cost = self.byte_growth = None
         es = [e for e in entries if _instrumented(e)]
         if not es:
             raise ValueError("no instrumented runs to fit on")
@@ -296,7 +315,10 @@ class CommModel:
         self.L, self.inv_b = 0.0, None
         if not rows:
             return
-        if len({r[0] for r in rows}) >= 2:              # two parameters need two distinct node counts
+        if self.form == "bytes":
+            self._fit_bytes(net)
+            return
+        if self.latency and len({r[0] for r in rows}) >= 2:   # two parameters need two distinct node counts
             sxx = sum(a * a for a, _, _ in rows); syy = sum(b * b for _, b, _ in rows)
             sxy = sum(a * b for a, b, _ in rows)
             sxt = sum(a * t for a, _, t in rows); syt = sum(b * t for _, b, t in rows)
@@ -310,6 +332,28 @@ class CommModel:
         # one node count (or a degenerate fit): bandwidth only, through the origin
         self.inv_b = sum(b * t for _, b, t in rows) / sum(b * b for _, b, _ in rows)
 
+    def _fit_bytes(self, net):
+        """Least squares of ar = gb * a + gb * (n - 2) * b, gb = wire bytes in GB. Two parameters need two distinct
+        node counts and a > 0, b >= 0; otherwise b = 0 and a is fitted through the origin."""
+        rows = [(e["prof"]["grad_size_bytes"] * WIRE_FACTOR.get(e["dtype"], 1.0) / 1e9, e["nodes"], _ar_per_step(e))
+                for e in net]
+        xs = [(gb, gb * (n - 2), t) for gb, n, t in rows]
+        if len({n for _, n, _ in rows}) >= 2:
+            sxx = sum(a * a for a, _, _ in xs); syy = sum(b * b for _, b, _ in xs)
+            sxy = sum(a * b for a, b, _ in xs)
+            sxt = sum(a * t for a, _, t in xs); syt = sum(b * t for _, b, t in xs)
+            det = sxx * syy - sxy * sxy
+            if det > 0:
+                a = (syy * sxt - sxy * syt) / det
+                b = (sxx * syt - sxy * sxt) / det
+                if a > 0 and b >= 0:
+                    self.byte_cost, self.byte_growth = a, b
+                    self.inv_b = a          # per-byte cost at two nodes; keeps "has a network fit" checks uniform
+                    return
+        self.byte_cost = sum(a * t for a, _, t in xs) / sum(a * a for a, _, _ in xs)
+        self.byte_growth = 0.0
+        self.inv_b = self.byte_cost
+
     @property
     def bandwidth_mbs(self):
         return 1e3 / self.inv_b if self.inv_b else float("nan")
@@ -319,7 +363,10 @@ class CommModel:
             return 0.0
         if self.inv_b is None:
             raise ValueError("no multi-node run to fit the network on")
-        hops, gb = _x(n, self.grad_bytes * WIRE_FACTOR.get(dtype or self.dtype, 1.0))
+        wire = self.grad_bytes * WIRE_FACTOR.get(dtype or self.dtype, 1.0)
+        if self.form == "bytes":
+            return wire / 1e9 * (self.byte_cost + self.byte_growth * (n - 2))
+        hops, gb = _x(n, wire)
         return hops * self.L + gb * self.inv_b
 
     def step(self, n, dtype=None):
@@ -340,12 +387,205 @@ class CommModel:
 
     def describe(self):
         s = lambda v: "-" if v is None else f"{v:.0f}s"
+        if self.form == "bytes":
+            return (f"c={self.c:.2f}s d={self.d:.3f}s a={self.byte_cost:.3f}s/GB b={self.byte_growth:.3f}s/GB/node "
+                    f"serial(1)={s(self.serial_single)} serial(>1)={s(self.serial_multi)}")
         return (f"c={self.c:.2f}s d={self.d:.3f}s L={self.L * 1e3:.0f}ms/hop B={self.bandwidth_mbs:.0f}MB/s "
                 f"serial(1)={s(self.serial_single)} serial(>1)={s(self.serial_multi)}")
 
 
 def _ape(pred, act):
     return abs(pred - act) / act * 100
+
+
+# ---------------------------------------------------------------------------
+# Baselines for the model comparison (offline only; not in the operator)
+# ---------------------------------------------------------------------------
+class AmdahlMulti:
+    """Amdahl fitted on the multi-node runs only, anchored at the smallest multi-node count n0:
+
+        T(n) = T(n0) * (n0 / n) * (1 + a (n - 1)) / (1 + a (n0 - 1))
+
+    One fitted parameter, like the operator's model, but the 1-node run is left out of the fit. Going from one
+    node to two switches the gradient exchange on, a step no smooth curve through n = 1 can follow; this model
+    asks whether a single alpha describes the multi-node range once that step is excluded. It does not predict
+    n = 1."""
+
+    def __init__(self, entries):
+        by_n = {}
+        for e in entries:
+            if e["nodes"] > 1:
+                by_n.setdefault(e["nodes"], []).append(e["T"])
+        if len(by_n) < 2:
+            raise ValueError("needs two distinct multi-node counts")
+        self.t_n = {n: sum(v) / len(v) for n, v in by_n.items()}
+        self.n0 = min(self.t_n)
+        sse = lambda a: sum((1 / self._t(n, a) - 1 / t) ** 2 for n, t in self.t_n.items())   # on throughput
+        self.alpha = golden(sse, 0.0, MAX_ALPHA)
+
+    def _t(self, n, a):
+        return self.t_n[self.n0] * self.n0 / n * (1 + a * (n - 1)) / (1 + a * (self.n0 - 1))
+
+    def t(self, n):
+        if n <= 1:
+            raise ValueError("not defined for one node")
+        return self._t(n, self.alpha)
+
+
+class InverseN:
+    """T(n) = a + b / n by least squares, a, b >= 0: the serial and parallel terms of Ernest's model
+    (Venkataraman et al. 2016, eq. 1) without its log n and n terms. Two fitted parameters, no instrumentation."""
+
+    def __init__(self, entries):
+        by_n = {}
+        for e in entries:
+            by_n.setdefault(e["nodes"], []).append(e["T"])
+        if len(by_n) < 2:
+            raise ValueError("needs two distinct node counts")
+        pts = [(1.0 / n, sum(v) / len(v)) for n, v in by_n.items()]
+        k = len(pts)
+        sx = sum(x for x, _ in pts); sy = sum(y for _, y in pts)
+        sxx = sum(x * x for x, _ in pts); sxy = sum(x * y for x, y in pts)
+        det = k * sxx - sx * sx
+        self.a, self.b = (sy * sxx - sx * sxy) / det, (k * sxy - sx * sy) / det
+        if self.a < 0:
+            self.a, self.b = 0.0, sxy / sxx
+        elif self.b < 0:
+            self.a, self.b = sy / k, 0.0
+
+    def t(self, n):
+        return self.a + self.b / n
+
+
+COMPARE_MODELS = [   # (key, column title, fitted parameters)
+    ("amdahl", "Amdahl (operator)", 1),
+    ("amdahl_multi", "Amdahl, multi-node fit", 1),
+    ("inv_n", "a + b/n", 2),
+    ("bw_only", "bandwidth only", 1),
+    ("hop_bw", "per-hop + bandwidth", 2),
+    ("bytes", "bytes x (a + b(n-2))", 2),
+]
+
+
+def _on_clock(entries, clock):
+    """Entries re-timed for one clock: 'wall' as archived, 'inner' with T = train_runtime (and P = W / T)."""
+    if clock == "wall":
+        return entries
+    return [{**e, "T": e["inner"], "P": e["W"] / e["inner"]} for e in entries if e.get("inner")]
+
+
+def compare(es):
+    """Leave-one-node-count-out for every model of COMPARE_MODELS on both clocks. Every model sees the same runs
+    and is scored on the same clock; a model that cannot predict a point (too few node counts left, or n = 1 for
+    the multi-node Amdahl fit) gets None there. Returns [{clock, n, measured, pred: {key: seconds or None}}]."""
+    avg = lambda xs: sum(xs) / len(xs)
+    out = []
+    for clock in ("wall", "inner"):
+        ces = _on_clock(es, clock)
+        for n in sorted({e["nodes"] for e in ces}):
+            held = [e for e in ces if e["nodes"] == n]
+            rest = [e for e in ces if e["nodes"] != n]
+            orig_rest = [e for e in es if e["nodes"] != n]      # the communication models read T and inner both
+            pred = {}
+            for key, fn in (
+                ("amdahl", lambda: Model(rest).t(n) if len({e["nodes"] for e in rest}) >= 2 else None),
+                ("amdahl_multi", lambda: AmdahlMulti(rest).t(n)),
+                ("inv_n", lambda: InverseN(rest).t(n)),
+                ("bw_only", lambda: getattr(CommModel(orig_rest, latency=False), "t" if clock == "wall" else "inner")(n)),
+                ("hop_bw", lambda: getattr(CommModel(orig_rest), "t" if clock == "wall" else "inner")(n)),
+                ("bytes", lambda: getattr(CommModel(orig_rest, form="bytes"), "t" if clock == "wall" else "inner")(n)),
+            ):
+                try:
+                    pred[key] = fn()
+                except (ValueError, ZeroDivisionError):
+                    pred[key] = None
+            out.append({"clock": clock, "n": n, "measured": avg([e["T"] for e in held]), "pred": pred})
+    return out
+
+
+POOLED_MODELS = [   # (key, column title, CommModel keyword arguments)
+    ("bw_only", "bandwidth only", {"latency": False}),
+    ("hop_bw", "per-hop + bandwidth", {}),
+    ("bytes", "bytes x (a + b(n-2))", {"form": "bytes"}),
+]
+
+
+def pooled(entries, rule="nodes"):
+    """Leave-one-out for the three communication models, fitted the way the operator fits them: compute,
+    data-load and serial time from the predicted run's own series, the AllReduce cost from every multi-node run
+    of the machine type, across series and exchange precisions.
+
+    One prediction per (series, node count) with n >= 2. What is hidden from both fits:
+      rule "nodes": every run at that node count, in any series (prediction of a node count never seen);
+      rule "group": only the runs of that series at that node count (other series may have run at this n,
+                    which is what the operator sees once several jobs share a cluster).
+    A series with no other run (E4) takes compute, data-load and serial time from the fp32 series it derives
+    from. Returns [{series_hash, dtype, n, runs, inner, wall, pred: {key: (inner, wall) or None}}]."""
+    avg = lambda xs: sum(xs) / len(xs)
+    es = [e for e in entries if _instrumented(e)]
+    out = []
+    for h, n in sorted({(e["hash"], e["nodes"]) for e in es if e["nodes"] > 1}):
+        held = [e for e in es if e["hash"] == h and e["nodes"] == n]
+        hidden = (lambda e: e["nodes"] == n) if rule == "nodes" else (lambda e: e["hash"] == h and e["nodes"] == n)
+        rest = [e for e in es if not hidden(e)]
+        t = held[0]
+        series = [e for e in rest if e["hash"] == h]
+        if not series:
+            series = [e for e in rest if e["base"] == t["base"] and e["dtype"] == "fp32"]
+        net = [e for e in rest if e["nodes"] > 1 and e["machine"] == t["machine"]]
+        row = {"hash": h, "dtype": t["dtype"], "n": n, "runs": sorted(e["run"] for e in held),
+               "inner": avg([e["inner"] for e in held]), "wall": avg([e["T"] for e in held]), "pred": {},
+               "net_runs": len(net)}
+        for key, _, kw in POOLED_MODELS:
+            try:
+                cm = CommModel(series, net_entries=net, **kw)
+                row["pred"][key] = (cm.inner(n, t["dtype"]), cm.t(n, t["dtype"]))
+            except (ValueError, ZeroDivisionError, TypeError):
+                row["pred"][key] = None
+        out.append(row)
+    return out
+
+
+def print_pooled(entries, rule):
+    rows = pooled(entries, rule)
+    print(f"pooled network fit, leave-one-out, rule={rule} (inner loop: predicted, APE)")
+    print(f"{'runs':<28} {'n':>3} {'dtype':>5} {'net':>4} {'measured':>9} | "
+          + " | ".join(f"{t:>22}" for _, t, _ in POOLED_MODELS))
+    for r in rows:
+        cells = []
+        for k, _, _ in POOLED_MODELS:
+            p = r["pred"][k]
+            cells.append(f"{'-':>22}" if p is None else f"{fmt(p[0]):>13} {_ape(p[0], r['inner']):>7.1f}%")
+        print(f"{','.join(r['runs']):<28} {r['n']:>3} {r['dtype']:>5} {r['net_runs']:>4} {fmt(r['inner']):>9} | "
+              + " | ".join(cells))
+    for label, idx, act in (("inner", 0, "inner"), ("wall", 1, "wall")):
+        cells = []
+        for k, _, _ in POOLED_MODELS:
+            v = [_ape(r["pred"][k][idx], r[act]) for r in rows if r["pred"][k] is not None]
+            cells.append(f"{'-':>22}" if not v else f"{f'mean, max ({len(v)})':>13} {sum(v) / len(v):>4.1f} {max(v):>4.1f}")
+        print(f"{'MAPE ' + label:<53} | " + " | ".join(cells))
+
+
+def print_compare(es):
+    rows = compare(es)
+    for clock in ("wall", "inner"):
+        print(f"\n{clock} clock, leave-one-node-count-out (predicted, APE)")
+        print(f"{'n':>4} {'measured':>9} | " + " | ".join(f"{t:>22}" for _, t, _ in COMPARE_MODELS))
+        sel = [r for r in rows if r["clock"] == clock]
+        for r in sel:
+            cells = []
+            for k, _, _ in COMPARE_MODELS:
+                p = r["pred"][k]
+                cells.append(f"{'-':>22}" if p is None else f"{fmt(p):>13} {_ape(p, r['measured']):>7.1f}%")
+            print(f"{r['n']:>4} {fmt(r['measured']):>9} | " + " | ".join(cells))
+        for label, keep in (("mean", lambda r: True), ("n>=2", lambda r: r["n"] >= 2)):
+            cells = []
+            for k, _, _ in COMPARE_MODELS:
+                v = [_ape(r["pred"][k], r["measured"]) for r in sel if keep(r) and r["pred"][k] is not None]
+                cells.append(f"{'-':>22}" if not v else f"{f'({len(v)} pts)':>13} {sum(v) / len(v):>7.1f}%")
+            print(f"{label:>4} {'':>9} | " + " | ".join(cells))
+    print("\nfitted parameters: " + ", ".join(f"{t}: {k}" for _, t, k in COMPARE_MODELS)
+          + ". The two communication models also use the measured compute, data-load and serial time.")
 
 
 def loo(es):
@@ -448,14 +688,28 @@ def main():
     ap.add_argument("--cost", type=float, default=1.00, help="USD per node-hour (n3-L40x1 = 1.00)")
     ap.add_argument("--loo", action="store_true",
                     help="leave-one-node-count-out prediction error, Amdahl (operator) vs communication-aware model")
+    ap.add_argument("--model", choices=["communication", "bytes"], default="communication",
+                    help="communication model the prediction table and --target use next to Amdahl: 'communication' "
+                         "(ring: per-hop + bandwidth, the operator's auto choice) or 'bytes' (scalingModel bytes)")
+    ap.add_argument("--compare", action="store_true",
+                    help="leave-one-node-count-out for all six models (operator Amdahl, Amdahl on multi-node runs "
+                         "only, a + b/n, bandwidth only, per-hop + bandwidth, bytes x (a + b(n-2))) on the wall clock and the inner loop")
+    ap.add_argument("--pooled", choices=["nodes", "group"],
+                    help="leave-one-out of the three communication models with the network fitted across all "
+                         "series, as the operator does. 'nodes' hides every run at the predicted node count; "
+                         "'group' hides only the predicted series' runs at that node count")
+    ap.add_argument("--include-cold", action="store_true", help="also load runs archived as *-cold")
     ap.add_argument("--predict", metavar="RUN",
                     help="predict one archived run from the others: its fp32 series (same model, data and batch) "
                          "for compute, data loading and serial time; every other multi-node fp32 run for the network")
     a = ap.parse_args()
 
-    entries = load(a.results, a.only)
+    entries = load(a.results, a.only, a.include_cold)
     if a.predict:
         predict_run(entries, a.predict)
+        return
+    if a.pooled:
+        print_pooled(entries, a.pooled)
         return
     hashes = {}
     for e in entries:
@@ -477,6 +731,9 @@ def main():
     if a.loo:
         loo(es)
         return
+    if a.compare:
+        print_compare(es)
+        return
 
     m = Model(es)
     print(f"fit on n={m.ns} ({len(es)} entries): alpha={m.alpha:.3f}  p/node={m.p_base:.2f} samples/s  "
@@ -488,8 +745,8 @@ def main():
     try:
         machine = es[0].get("machine")
         net = [e for e in entries if e.get("machine") == machine and e["nodes"] > 1 and _instrumented(e)]
-        cm = CommModel(es, net_entries=net)
-        print(f"comm-aware: {cm.describe()}  network from {len(cm.net_runs)} runs: {cm.net_runs}")
+        cm = CommModel(es, net_entries=net, form="bytes" if a.model == "bytes" else "ring")
+        print(f"comm-aware ({a.model}): {cm.describe()}  network from {len(cm.net_runs)} runs: {cm.net_runs}")
     except (ValueError, ZeroDivisionError) as err:
         cm_err = str(err)
         print(f"comm-aware: not available ({cm_err}); the operator would fall back to Amdahl")

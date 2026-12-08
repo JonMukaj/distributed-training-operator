@@ -24,6 +24,7 @@ What it does with each archive file:
 The solver only reads nodes, throughput, totalWork and the provisioning/training seconds, so a restored
 entry works even if its transfer fractions came from an old timer. It never deletes anything.
 """
+import re
 import argparse
 import subprocess
 import sys
@@ -95,8 +96,11 @@ def main():
     picked = []   # (run, cleaned object)
     for hf in sorted(Path(a.results).glob("*/history.yaml")):
         run = hf.parent.name
-        if run.endswith("-warmup"):
+        if re.search(r"-warmup\d*$", run):
             print(f"[skip] {run}: warm-up run")
+            continue
+        if sw.is_cold(run) and run not in (a.only or []):
+            print(f"[skip] {run}: cold-cache run (inflated wall clock); name it in --only to restore it anyway")
             continue
         if (a.only and run not in a.only) or run in a.exclude:
             continue

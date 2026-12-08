@@ -10,10 +10,10 @@ claims, the results so far, what is done, and what to do next.
 | `docs/PROJECT.md` | this file: claim, scope, results, findings, chapter plan, next steps |
 | `docs/METRICS.md` | Grafana panels and thesis figures: what each shows and how it is computed |
 | `docs/NEXT_STEPS.md` | **the ordered checklist** for the remaining runs and the thesis; tick items there, keep its Status line current |
-| `docs/advisor_note_2026-11-29.md` | draft note to the advisor: status, claim, five decisions (send with SCALING_MODELS.md and tables.md) |
 | `docs/SCALING_MODELS.md` | the two solver models explained for others: equations, inputs, the shape argument in numbers, objections |
 | `docs/THESIS_STANDARD.md` | the reference thesis (`main.pdf`): its standard, our gap list and fixes, candidate references, format checklist |
 | `script/LOCAL_TESTING.md` | run the training script on the local GPU |
+| `docs/references.md` | Chapter 2 reading list by section, core papers marked, tick when verified |
 | `results/RUNLOG.md`, `analysis_out/tables.md` | generated (`make runlog`, `make analyze`); never edit by hand |
 | `example/experiments.md` | the earlier GKE CPU campaign; historical, cite only |
 | `operator/AGENTS.md`, `plan.md`, `feature.md`, `future-extension.md` | operator design notes; background for chapter 3 |
@@ -47,22 +47,57 @@ Analysis.* Target about 80 pages.
 - **RQ3 (intervention).** Does exchanging gradients in bf16 instead of fp32 recover the efficiency lost to
   communication, and can the model predict this effect in advance?
 
-**Central claim (proposed 2026-11-27, pending the advisor's agreement).** The original hypothesis, that the
-measured AllReduce share *explains* the fitted α, is contradicted by the data: α falls while the share rises. The
-proposed claim:
+**Central claim (2026-12-08; the user's working claim, no advisor sign-off step).**
 
-> Per-run measurements of computation, gradient exchange and data loading yield a scaling model that predicts
-> unmeasured node counts and configurations considerably better than the single-parameter model. The
-> single-parameter model fails because gradient-exchange cost does not grow linearly with the node count.
+> An operator that records, in every run, how the training step divides into computation, gradient exchange and
+> data loading can size the next run from its own history: the decomposition predicts across the step from one
+> node to several, and predicts the effect of changing the exchanged gradient volume, where models fitted to
+> throughput alone cannot. In the measured setting the cost of scaling out is a step at the second node; a
+> per-hop latency model of the exchange was tested and rejected.
 
-Open points for the advisor: whether this claim is the main contribution; RQ3 scope (full bf16 series on
-synthetic data, one confirmation run on WikiText); "data loading was not a bottleneck", backed by the `dbc-n1`
-control, as a result; whether one repeat is enough; related work beyond Optimus (EuroSys 2018) and Pollux
-(OSDI 2021).
+Evidence, all from `make analyze` and `script/solver_whatif.py --compare` (2026-12-08):
+
+| Statement | Number |
+|---|---|
+| Two nodes are no faster than one | inner loop 440 s vs 440 s (E1), 444 s vs 459 s (E2); AllReduce 52 % of the step |
+| Throughput models anchored at one node fail | operator Amdahl 15-25 %, a + b/n 16-31 % on multi-node counts; over 75 % for a held-out 1-node run |
+| From two nodes on, one parameter is enough | Amdahl fitted on multi-node runs only: E1 1.7 % wall, 3.0 % inner (alpha about 0.13); weaker on E2 inner (15 %) and E3 (8-12 %), three points each |
+| The decomposition predicts across the step | 1-node inner loop from multi-node runs: 3.4 % (E1), 2.0 % (E2) |
+| It predicts a dtype change | bandwidth-only term fitted on E1 fp32 (B = 409 MB/s): bf16 inner loop within 2.1 %, 0.4 %, 2.1 % at 2, 5, 7 nodes. Post hoc: chosen after E3 was seen |
+| Per-hop term rejected | pre-registered 1.2x at every n; measured 1.27x, 1.41x, 1.50x; no better than bandwidth only on E2 and E3 |
+| bf16 gain grows with n | 1.27x, 1.41x, 1.50x (E3 vs E1); 1.32x at 2 nodes on WikiText with unchanged eval loss |
+
+Not supported, do not write: "the single-parameter model has the wrong shape", "latency per hop", "8 % against
+36 %" (that comparison was against Amdahl anchored at one node and dominated by the held-out 1-node point).
+Weak spots to state: one run per node count above two; 11 measured steps at ten nodes; the bandwidth-only fit is
+16-25 % off for fp32 at 2 and 10 nodes on E1 even though it predicts bf16 well; the growth term of the `bytes` model rests on
+single runs at 7 and 10 nodes (see below). Closest prior work not yet read: Cynthia (ICPP 2019), Srifty
+(MLSys 2022).
+
+**Superseded claim (2026-11-27), kept for the record:** per-run measurements yield a model that predicts
+considerably better than the single-parameter model, which fails because gradient-exchange cost does not grow
+linearly with the node count.
+
+**Solver model (decided 2026-12-08).** A third model, `scalingModel: bytes`, was added to the operator and the
+offline tools: AllReduce(n) = S f (a + b (n - 2)) for n >= 2, zero at one node (`solver_comm.go`, `fitBytes`;
+Python `CommModel(form="bytes")`). Zero at one node and proportionality to the bytes are derived; the linear
+growth per byte is fitted, not derived, and departs from the ring cost model. With the network fitted across all 13
+multi-node runs and every run at the predicted node count hidden (table `model_pooled`, `solver_whatif.py
+--pooled nodes`): inner-loop error 3.7 % mean, 10.2 % worst, against 5.9 % (19.7 %) for the ring model and 6.4 %
+(23.3 %) for bandwidth only. **Most of that gap is the single 10-node run**: without it the means are 3.6, 4.5
+and 4.8 %. It predicts the 10-node run within 4.5 % where the other two miss by about 20 %. Within one series it is best on E1 only
+(4.8 % wall) and no better than the others on E2 and E3. Chosen after the data were seen: its test is the
+outstanding 10-node runs and the node-scaling probe, predictions in `EXPERIMENTS.md` §1. `auto` still means
+`communication`; the three E2 objective samples set `bytes`. A finding to report whatever the outcome: the
+blocking probe inside each run (256 MiB as bucket-sized chunks issued together, no training running) follows the ring bandwidth term (about 440 MB/s wire rate from 2 to 10
+nodes), while the exchange during training rises from 0.86x to 1.41x of it.
+
+Open points, the user's to decide: spending the remaining cluster days on repeats at 5, 7 and 10 nodes;
+fixed-samples speedups stated with the quality caveat; related work (Cynthia, Srifty, node autoscaling).
 
 **Review against the reference thesis (2026-11-29, `docs/THESIS_STANDARD.md`).** Engineering, measurement validation
 and the finding itself exceed the reference; the gaps are repetition (one run per node count), related-work breadth
-(four systems), and chapters 5 and 6 having no data yet. The review's framing suggestion goes to the advisor with the
+(four systems), and chapters 5 and 6 having no data yet. The review's framing suggestion stands with the
 points above: one question, *can the operator's own run history yield a scaling model that right-sizes training
 jobs, and why does the single-α model fail*; the operator is the vehicle, the transfer analysis the evidence.
 
@@ -119,10 +154,23 @@ results/<RUN>/                  archived raw output per run (make hs-archive-res
 - **Phases:** Pending, Provisioning, Ready, Running, Collecting, Succeeded (or Failed). Finalizers guarantee the
   node group is deleted; deletion in any phase waits for the cloud to confirm (`status.teardownOperationID`,
   `status.nodeCleanupStartedAt`). A provisioning failure, including the 30-minute timeout and a GPU-less node,
-  deletes the pool at once.
+  deletes the pool at once. Since 2026-12-08 (uncommitted, not yet built or deployed) a failure after the pool
+  exists does too: Ready and Running failures, a failed PyTorchJob included, go through `failAndTearDown`;
+  `reconcileFailed` retries a refused delete call and waits for the cloud (`status.poolTeardown`
+  Pending/Deleting/Done); a backend job not Running 30 min after submission fails the run
+  (`--job-start-timeout`); a delete refused in Collecting is retried in Succeeded. In every archived run a
+  Failed job kept its pool until the CR was deleted. Still unbounded: a job that runs but never finishes.
 - **Time attribution** (matters for every number): `provisioning` = pool request until nodes are Ready **and**
-  advertise `nvidia.com/gpu`. `training` = PyTorchJob `Running` condition until completion. Scheduling and image
-  pull are in neither.
+  advertise `nvidia.com/gpu`. `training` = PyTorchJob `Running` condition until completion. Kubeflow v1.7.0 sets
+  `Running` when the **master** pod runs (workers not checked, gang scheduling off), so the master's scheduling and
+  image pull are in neither, but on multi-node jobs the **workers' start-up is inside `training`**: torchrun on the
+  master waits in rendezvous until all workers have joined. Measured from the archives (DCGM `FB_USED` per pod,
+  15 s resolution, checked 2026-12-08): GPU memory first appears 30-60 s after `Running` on 1-node runs and
+  90-120 s on multi-node runs (e2-n2 225 s, cache build), so roughly 45-60 s of worker start-up per multi-node run
+  is counted as training, about flat in n. Inner-loop quantities (inner-loop α, C, D, AllReduce, the communication
+  model's fit) are unaffected; wall-clock throughput, wall-clock α and the `serial(n)` term include it. Pod start
+  times were not archived, so this cannot be recomputed exactly. Decision (user, 2026-12-08): keep the clock, state
+  the limitation.
 - **History key:** config hash of model, dataset, split, batch size, gradient accumulation, epochs, validation
   split, machine type and (operator ≥ v3.6.0) `--grad_comm_dtype` when it is not fp32. Not the rest of the
   command, env or node count. Objective CRs only see history with the same hash, so they repeat those fields
@@ -215,7 +263,7 @@ replay; the E1 archives.
 - Untriaged: `old-results/`, `distributedtraining-llm-gpu-*/`, `script/nccl-probe/`, `script/nccl_*`,
   `warmup-info.log`. `test.py` must not be committed.
 
-**Images:** `config/manager/kustomization.yaml` pins operator `v3.6.0` and the E2/E3/`dbc-n1` CRs use training
+**Images:** operator `v3.7.0` was built from the uncommitted tree on HEAD `dab6e89` and pushed on 2026-12-08 (digest `sha256:a7a4c546e1198235de9705b65199868e774e9813c26864c9ca21bc70ef42335e`): teardown on failure, `--job-start-timeout`, `scalingModel: bytes`, spec immutability, PET rank variables. Not deployed yet; the CRD must be re-applied with it. `v3.6.0` is untouched (the archived runs up to 2026-12-02 used it). `config/manager/kustomization.yaml` now pins operator `v3.7.0` and the E2/E3/`dbc-n1` CRs use training
 image `v2.8.0`. Confirm both tags exist on Docker Hub before the next run (the user builds and pushes).
 
 **Cluster:** destroyed 2026-11-27; the overlay now carries cluster ID 2102. A new cluster needs a warm-up per
@@ -252,8 +300,8 @@ The LoRA runs (L40) remain valid for throughput, wall-clock α and cost.
    (`csi-driver-nfs`); the GPU device plugin lags node Ready by ~2 min; containerd cancels pulls stalled on a huge
    layer; result collection raced node-group deletion; deleting a CR during Provisioning leaked the group; host
    `node_exporter` holds port 9100.
-5. **Sanity values:** synthetic eval loss 10.8-10.9 (perplexity ~50,000); WikiText eval loss ~3.28 (perplexity
-   ~21); warm-cache E2 NFS reads ~19 MB.
+5. **Sanity values:** synthetic eval loss 10.8-10.9 (perplexity ~50,000); WikiText eval loss 2.64-2.74 (perplexity
+   13.97-15.41, rising with n; archived E2 runs, test split, 562 blocks); warm-cache E2 NFS reads ~19 MB.
 6. **Micro-batch sets the comm share.** Moving from micro-batch 4 to 16 speeds compute per step while the 1.6 GB
    exchange is unchanged, so the AllReduce share rises (2-node speedup 1.03-1.14× at batch 4, 0.99× at batch 16).
    The 1-node baseline has no repeat; quote with care.
@@ -267,11 +315,21 @@ The LoRA runs (L40) remain valid for throughput, wall-clock α and cost.
 10. **Data loading was not a bottleneck, and why** (local, 2026-11-27). An injected per-micro-batch delay is
     recovered within 2.5 % and flips the class to data-bound once it exceeds compute; with two DataLoader workers
     the same delay vanishes (the profile measures *exposed* load time). On-the-fly tokenising costs 1-2 % of a step.
+    A delay on **one** rank (2026-12-08, `--dataload_delay_rank`) also shows in rank 0's profile as data-load
+    time, not AllReduce: transformers 4.57's `get_batch_samples` (the timed call) gathers the token count across
+    ranks after fetching the step's batches, so rank 0 waits there for the slowest loader (LOCAL_TESTING.md 2f).
 11. **Network and NCCL** (2-node runs, 2026-11-21; §5.1, §7.2). NCCL 2.20.5 uses `NET/Socket` on `eth0` (no
-    InfiniBand), two channels, DDP buckets of 32 MiB.
+    InfiniBand), two channels. DDP buckets: nothing sets `bucket_cap_mb` (torch 2.4.1 default cap 25 MiB), but a
+    bucket closes only after it passes the cap. Measured locally on 2026-12-08: Pythia-410M has 38 buckets,
+    36 of 32.0-32.05 MiB (two 16 MiB MLP weights each) and two of ~196.5 MiB (input and output embeddings), sum
+    1546.23 MiB = the gradient. Method: one-rank DDP with the Trainer's settings (`find_unused_parameters=False`),
+    torch 2.4.1, final layout after the rebuild. It was cross-checked on Pythia-160M against a two-rank
+    `finetune.py` run (same 14 buckets). Inferred, not measured on the cluster: the layout depends on parameter
+    sizes and gradient order, not on the GPU, so the A100 runs used the same buckets. `finetune.py` now writes
+    them as `allreduce_bucket_bytes` (needs an image rebuild).
     - iperf3 link: 6-8 Gbit/s on CPU workers, 5.6-6.3 Gbit/s on the GPU group, varies by run; two TCP streams
       carry as much as four.
-    - NCCL at 32 MiB: 495-570 MB/s (about 4.4 Gbit/s, 55-60 % of the link); 620-646 MB/s at 1.5 GB; training
+    - NCCL at 32 MiB (= the real bucket size): 495-570 MB/s (about 4.4 Gbit/s, 55-60 % of the link); 620-646 MB/s at 1.5 GB; training
       `e1-n2` 599 MB/s.
     - Tuner choice at bucket size: Ring, Simple (fp32 and bf16 buckets); tiny messages Ring, LL. Kernel names say
       `RING_LL` regardless, so read the protocol from the TUNING log
@@ -279,6 +337,19 @@ The LoRA runs (L40) remain valid for throughput, wall-clock α and cost.
       checked against the headers).
     - Ruled out as the cause of the gap: per-stream limits, protocol. Open; the hypothesis from section 6.2 is
       per-hop latency, not bandwidth. Not measured: the algorithm choice at 5-10 nodes. Probe repeats vary ~10 %.
+12. **bf16 exchange rounding is small and grows slowly with n** (local, 2026-12-08,
+    `script/analysis/bf16_allreduce_error.py`). Real Pythia-410M gradients (WikiText-103 test, 16 blocks per
+    simulated rank), AllReduce replayed with bf16 rounding after every addition as NCCL 2.20.5 does. Relative L2
+    error of the averaged gradient: 2.3e-3 at n=2 to 3.4e-3 at n=10 in ring order (2.8e-3 in pairwise order),
+    against 1.7e-3 for rounding the exact result to bf16 once; fp32 < 1e-7. The thesis hook (divide, then cast)
+    and torch's `bf16_compress_hook` (cast, then divide) differ by < 0.2e-3. One rank's gradient differs from the
+    mean by 64-95 %, so the rounding is two orders of magnitude below sampling noise. Not measured: the effect on
+    training (only E4 at n=2 has a meaningful eval loss), and NCCL's real summation order at n > 2.
+13. **Overlap is small, and the profile already separates it** (E1 profiles). Compute is the step window minus
+    the time AllReduce is in flight, so overlapped time counts as AllReduce. Exclusive compute per step is 3.054 s
+    at n=1 and 2.93-3.00 s at n >= 2: overlap hides 0.05-0.12 s per step, about one micro-batch's backward, against
+    3.2-9.3 s of AllReduce. With accumulation 16, DDP overlaps only the last micro-batch, so the additive model
+    (C + D + AllReduce) loses at most ~4 % of AllReduce time at n=2 and ~1 % at n=10 by ignoring it.
     - Superseded: the earlier ~3 Gbit/s link estimate inferred from step times.
 
 ## 9. Thesis chapter plan (~80 pages)
@@ -326,7 +397,7 @@ tables, figures and listings; acronyms. Appendices: A source-code link to a tagg
 
 The live checklist is `docs/NEXT_STEPS.md`; this section is the summary.
 
-1. Advisor: agree the central claim, the framing suggestion and the open points (section 2).
+1. Central claim: settled as in section 2 (2026-12-08); decide the open points there.
 2. Choose the objective runs' model. Recommendation: `scalingModel: auto` (the live test of 6.2), with Amdahl
    reported from the offline leave-one-out; set `amdahl` on `obj-e2-2pt` only if the two-point Amdahl prediction
    must be shown live.

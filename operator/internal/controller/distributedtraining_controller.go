@@ -68,6 +68,11 @@ type DistributedTrainingReconciler struct {
 	// GPUMissingGrace is how long a pool node may be Ready without an allocatable
 	// GPU before a GPU job fails (0 = defaultGPUMissingGrace).
 	GPUMissingGrace time.Duration
+
+	// JobStartTimeout is how long a submitted backend job may stay without its
+	// Running condition before the run fails and its pool is deleted
+	// (0 = defaultJobStartTimeout, negative = never).
+	JobStartTimeout time.Duration
 }
 
 // NewDistributedTrainingReconciler constructs a reconciler with the given cloud
@@ -189,8 +194,7 @@ func (r *DistributedTrainingReconciler) Reconcile(ctx context.Context, req ctrl.
 	case trainingv1.PhaseSucceeded:
 		return r.reconcileSucceeded(ctx, job)
 	case trainingv1.PhaseFailed:
-		logger.Info("job is in terminal state", "phase", job.Status.Phase)
-		return ctrl.Result{}, nil
+		return r.reconcileFailed(ctx, job)
 	default:
 		logger.Info("unknown phase, resetting to Pending", "phase", job.Status.Phase)
 		return r.setPhase(ctx, job, trainingv1.PhasePending, "unknown phase, resetting")
@@ -229,10 +233,17 @@ func (r *DistributedTrainingReconciler) reconcileDelete(
 		}
 		logger.Info("node pool deletion confirmed", "pool", poolName)
 
-	case phase == trainingv1.PhaseSucceeded:
+	case phase == trainingv1.PhaseSucceeded && job.Status.PoolTeardown != trainingv1.PoolTeardownPending:
 		// Pool deletion ran and was confirmed in Collecting/Succeeded
 		// (reconcileSucceeded also removed the Node objects). Nothing to wait for.
+		// (PoolTeardown Pending means the delete call was refused and never
+		// made: that case falls through to the delete below.)
 		logger.Info("deletion requested — node pool already deleted (job succeeded)", "job", job.Name, "pool", poolName)
+
+	case phase == trainingv1.PhaseFailed && job.Status.PoolTeardown == trainingv1.PoolTeardownDone:
+		// reconcileFailed already deleted the pool and its Node objects. Do not
+		// delete by name again: a later job may be reusing the pool name.
+		logger.Info("deletion requested — node pool already deleted (job failed)", "job", job.Name, "pool", poolName)
 
 	default:
 		// A CREATE may still be in flight (Provisioning). Clouds refuse to

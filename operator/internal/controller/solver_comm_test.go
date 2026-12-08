@@ -189,3 +189,69 @@ func TestLinearSearchMatchesMonotoneBinarySearch(t *testing.T) {
 		t.Error("predT must use the communication-aware model when attached")
 	}
 }
+
+// TestBytesModelMatchesPrototype locks the "bytes" form (AR = S(a + b(n-2))) to the
+// offline prototype (script/solver_whatif.py CommModel(form="bytes")) on the E1 archives.
+func TestBytesModelMatchesPrototype(t *testing.T) {
+	cases := []struct {
+		heldOut         int32
+		wantT, wantA, b float64
+	}{
+		{5, 327.12441971485106, 1.8623178078406772, 0.46263603229711364},
+		{10, 252.5389281304074, 2.007983684910915, 0.3949749101704449},
+	}
+	for _, c := range cases {
+		h := historyFrom(e1Fixture, c.heldOut)
+		cp, why := estimateCommModelForm(h, h, "fp32", commFormBytes)
+		if cp == nil {
+			t.Fatalf("held-out %d: no model: %s", c.heldOut, why)
+		}
+		if !near(cp.byteCost, c.wantA, 1e-6) || !near(cp.byteGrowth, c.b, 1e-6) {
+			t.Errorf("held-out %d: a=%v b=%v, want %v %v", c.heldOut, cp.byteCost, cp.byteGrowth, c.wantA, c.b)
+		}
+		if got := cp.predict(float64(c.heldOut)); !near(got, c.wantT, 0.01) {
+			t.Errorf("held-out %d: predicted %.4f s, prototype %.4f s", c.heldOut, got, c.wantT)
+		}
+	}
+	all := historyFrom(e1Fixture, -1)
+	cp, _ := estimateCommModelForm(all, all, "fp32", commFormBytes)
+	if got := cp.predict(2); !near(got, 522.5387836095648, 0.01) {
+		t.Errorf("all points, n=2: %.4f, prototype 522.5388", got)
+	}
+	if got := cp.predict(10); !near(got, 264.6455182909793, 0.01) {
+		t.Errorf("all points, n=10: %.4f, prototype 264.6455", got)
+	}
+	mp := modelParams{comm: cp}
+	if mp.scalingModelName() != scalingModelBytes {
+		t.Errorf("scalingModelName = %q, want %q", mp.scalingModelName(), scalingModelBytes)
+	}
+}
+
+// TestBytesModelProperties: no exchange on one node, a bf16 job pays half the fp32
+// AllReduce time at every node count, and a single multi-node count falls back to b = 0.
+func TestBytesModelProperties(t *testing.T) {
+	all := historyFrom(e1Fixture, -1)
+	fp, _ := estimateCommModelForm(all, all, "fp32", commFormBytes)
+	bf, _ := estimateCommModelForm(all, all, "bf16", commFormBytes)
+	if fp.allReduce(1) != 0 {
+		t.Errorf("AllReduce at one node = %v, want 0", fp.allReduce(1))
+	}
+	for _, n := range []float64{2, 6, 10} {
+		if !near(bf.allReduce(n), fp.allReduce(n)/2, 1e-9) {
+			t.Errorf("n=%v: bf16 AllReduce %v, want half of %v", n, bf.allReduce(n), fp.allReduce(n))
+		}
+	}
+	var two []trainingv1.DistributedTrainingHistorySpec
+	for _, h := range all {
+		if h.Nodes <= 2 {
+			two = append(two, h)
+		}
+	}
+	cp, why := estimateCommModelForm(two, two, "fp32", commFormBytes)
+	if cp == nil {
+		t.Fatalf("one multi-node count: no model: %s", why)
+	}
+	if cp.byteGrowth != 0 || cp.byteCost <= 0 {
+		t.Errorf("one multi-node count: a=%v b=%v, want a > 0 and b = 0", cp.byteCost, cp.byteGrowth)
+	}
+}

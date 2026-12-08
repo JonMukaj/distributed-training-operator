@@ -139,6 +139,72 @@ The claim under test: halving the bytes shrinks only the bandwidth term, not the
 bf16 gain stays near 1.2x instead of growing with n. A gain that grows clearly with n (say above 1.4x at 10
 nodes) would contradict the latency term.
 
+**Earlier predictions for `e3-n10` (2026-12-08, before the `bytes` model was added; kept for the record).** Three predictions of the bf16 inner loop at
+10 nodes, all from the E1 fp32 runs only (`e1-n1-b16`, `e1-n1-rep`, `e1-n2-b16`, `obj-e1-smoke`, `e1-n5-b16`,
+`e1-n7-b16`, `e1-n10-b16`; compute 3.00 s, data load 0.062 s per step, 14 steps):
+
+| Model | Fit on E1 | bf16 inner loop at n=10 | gain over `e1-n10-b16` (2m55s) |
+|---|---|---|---|
+| per-hop + bandwidth (the operator's model, refitted with the repeats) | L = 260 ms/hop, B = 712 MB/s | 2m17s | 1.28x |
+| bandwidth only | B = 409 MB/s | 1m33s | 1.88x |
+| measured AllReduce of `e1-n10-b16` halved (9.29 s to 4.64 s per step) | none | 1m48s | 1.62x |
+
+The bandwidth-only fit predicted `e3-n2`, `e3-n5` and `e3-n7` within 2.1 %, 0.4 % and 2.1 % (inner loop), but it
+was chosen after those runs were seen, and it under-predicts the fp32 10-node run itself by 18 % (2m23s against
+2m55s). So for `e3-n10` the rows differ for a reason: row 2 is right only if the fp32 10-node point was an
+outlier, row 3 only if it was not. `e1-n10-rep` settles which. Save the NCCL log of both runs
+(`docs/NEXT_STEPS.md` C6a).
+
+**Predictions of the `bytes` model, recorded before the runs (2026-12-08).** Model: step = C + D + AllReduce,
+AllReduce(n) = S f (a + b (n - 2)) for n >= 2, zero at one node. Fitted as the operator fits it: C, D and serial
+time from the job's own series, a and b from all 13 archived multi-node runs (E1, E2, E3, E4, `obj-e1-smoke`;
+no warm-up, no cold run): a = 2.048 s/GB, b = 0.443 s/GB per node beyond two. The model was chosen among seven
+forms after these 13 runs were seen, so the runs below are its first independent test. Reproduce with
+`script/venv/bin/python script/solver_whatif.py --hash <prefix> --model bytes`. The `communication` column is the
+ring model (per-hop + bandwidth) fitted on the same runs: L = 142 ms/hop, B = 546 MB/s.
+
+| Run | n | `bytes`: AllReduce/step | `bytes`: inner loop | `bytes`: training (wall) | `communication`: inner loop |
+|---|---|---|---|---|---|
+| `e3-n10` (bf16) | 10 | 4.53 s | 1m46s (106 s) | 3m18s | 1m56s (116 s) |
+| `e1-n10-rep` | 10 | 9.06 s | 2m50s (170 s) | 4m25s | 2m33s (153 s) |
+| `e2-n10` | 10 | 9.06 s | 2m51s (171 s) | 4m57s | 2m34s (154 s) |
+| `e2-n2` redo | 2 | 3.32 s | 7m31s (451 s) | 9m37s | 7m26s (446 s) |
+| `obj-e2-mid` (solver, target 6m) | pick 6 | 6.19 s | 3m37s (217 s) | 5m44s | 3m42s (222 s), also picks 6 |
+
+How to read the outcome, fixed now:
+- The three 10-node runs are the test. The two models differ by about 10 % there (170 s against 153 s for fp32).
+  Run-to-run spread of the inner loop at two nodes is under 1 %, but E1 and E2 differ by 5-11 % in AllReduce
+  at the same node count, so one run cannot decide: judge on all three together. `bytes` is supported if the
+  three inner loops fall within 5 % of its predictions; rejected if they are closer to the `communication`
+  column in at least two of the three.
+- `e2-n2` and `obj-e2-mid` do not discriminate (both models within 2 %); they check the solver path only.
+- The first `e1-n10-b16` measured 2m55s, 9.29 s AllReduce per step. If `e1-n10-rep` comes out near 2m33s
+  instead, the first run was an outlier and the growth term b is mostly an artefact of it.
+
+**Predictions for the node-scaling probe (`nccl-scale-n2`, `-n5`, `-n7`, `-n10`), recorded 2026-12-08.** The probe
+(`script/nccl_scale_probe.py`) reduces the gradient's bytes outside training, as one buffer (`whole`), bucket by
+bucket (`buckets`) and as an un-awaited burst of buckets (`burst`), in fp32 and bf16, and prints seconds per GB
+of reduced bytes. Two candidate curves, both anchored at the 2-node training value of 2.05 s/GB:
+
+| n | ring cost model, 2(n-1)/n scaling | `bytes` model, a + b(n-2) |
+|---|---|---|
+| 2 | 2.05 | 2.05 |
+| 5 | 3.28 | 3.38 |
+| 7 | 3.51 | 4.26 |
+| 10 | 3.69 | 5.59 |
+
+The curves separate only from seven nodes on. What the archived runs already say: the blocking probe inside each run reduces 256 MiB as about ten 25 MiB
+chunks enqueued together and then awaited (`probe_allreduce` in `finetune.py`), with no training running, and it
+followed the ring curve at about 440 MB/s wire rate at every n. That is already a burst of bucket-sized
+messages, so the growth is more likely to come from the interaction with training than from the message size.
+(Corrected 2026-12-08: an earlier version of this paragraph called the in-run probe "one 256 MiB buffer".) The
+scale probe extends that check to the full gradient (38 buckets, 1.5 GB, including the two 196 MiB embedding
+buckets) and to bf16. Expected, on that evidence: all three cases follow the left column. If `buckets` or
+`burst` follow the right column instead, the growth comes from the size and number of the messages and the
+model has a mechanism. If all three follow the left column, the growth arises only with a backward pass
+running (cross-rank timing or contention with compute), and the model stays empirical. bf16 should cost
+the same seconds per GB as fp32 in either case (in training the AllReduce time halved with the bytes).
+
 **After `e3-n5` and `e3-n7` (2026-12-02).** The gain grows with n: 1.26x (n=2), 1.41x (n=5), 1.50x (n=7), so
 the pre-registered threshold is crossed at 7 nodes already. AllReduce time per step fell 5.37 s → 2.75 s at n=5
 and 6.34 s → 3.15 s at n=7, i.e. exactly with the bytes, where the model expected 5.55 → 3.94 s and 6.95 → 5.21 s

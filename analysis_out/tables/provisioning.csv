@@ -1,6 +1,6 @@
 group,runs,median,min,max
-all runs,19,7m24s,5m23s,10m05s
-n=1,5,6m44s,5m23s,7m24s
+all runs,18,7m24s,5m23s,10m05s
+n=1,4,6m44s,5m23s,7m24s
 n=2,7,7m05s,6m04s,8m25s
 n=5,3,8m05s,8m04s,8m45s
 n=7,3,8m45s,8m25s,9m06s

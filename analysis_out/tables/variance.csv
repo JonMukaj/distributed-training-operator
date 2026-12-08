@@ -1,5 +1,4 @@
 series,n,runs,which,mean training,spread (max-min)/mean,allreduce fraction spread
 e1,1,2,"e1-n1-b16, e1-n1-rep",7m48s,3.2%,0.000
 e1,2,2,"e1-n2-b16, obj-e1-smoke",8m44s,4.4%,0.004
-e2,1,2,"e2-n1, e2-n1-warmup2",8m41s,20.3%,0.000
-e2,2,3,"e2-n2, e2-n2-cold, e2-n2-rep",10m36s,21.7%,0.003
+e2,2,2,"e2-n2, e2-n2-rep",10m10s,19.3%,0.001

@@ -249,6 +249,10 @@ func (in *DistributedTrainingStatus) DeepCopyInto(out *DistributedTrainingStatus
 		*out = new(JobResults)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.JobSubmittedAt != nil {
+		in, out := &in.JobSubmittedAt, &out.JobSubmittedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.NodeCleanupStartedAt != nil {
 		in, out := &in.NodeCleanupStartedAt, &out.NodeCleanupStartedAt
 		*out = (*in).DeepCopy()

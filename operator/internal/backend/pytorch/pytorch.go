@@ -123,12 +123,16 @@ func (b *Backend) GetPhase(
 
 // GetStartTime implements backend.JobBackend.
 //
-// Returns PyTorchJob.status.startTime — the wall-clock moment Kubeflow's
-// training-operator considers all replica pods to have reached Running.
-// Returns the lastTransitionTime of the PyTorchJob's `Running` condition —
-// the moment Kubeflow saw all replica pods running — so that pod scheduling,
-// image pull and (on fresh GPU nodes) device-plugin start-up are excluded from
-// `training_seconds`.
+// Returns the lastTransitionTime of the PyTorchJob's `Running` condition.
+// With a Master replica, Kubeflow Training Operator v1.7.0 sets that condition
+// as soon as the MASTER pod is running; workers are not checked
+// (pytorchjob_controller.go:391-396 at v1.7.0, gang scheduling off). So the
+// master's scheduling and image pull are excluded from `training_seconds`,
+// but on multi-node jobs the workers' start-up is not: torchrun on the master
+// waits in rendezvous until every worker has joined. In the archived runs GPU
+// memory first appears 90-120 s after this time on multi-node jobs against
+// 30-60 s on 1-node jobs, i.e. roughly 45-60 s of worker start-up is counted
+// as training time (docs/PROJECT.md §5, "Time attribution").
 //
 // status.startTime is deliberately NOT used: Kubeflow sets it when the job
 // object is first reconciled, i.e. at creation, which on an ephemeral node
@@ -441,10 +445,13 @@ func buildTorchrunArgs(job *trainingv1.DistributedTraining) []any {
 		trainingScript = spec.Model.TrainingScript
 	}
 
+	// Node-level rendezvous variables: Kubeflow v1.7.0 injects PET_NNODES (pod count) and PET_NODE_RANK (pod
+	// index) for torchrun. WORLD_SIZE and RANK would also work today, but only because spec.nprocPerNode is
+	// left at "auto" (counted as 1); WORLD_SIZE is pods x nprocPerNode, so it breaks if that is ever set.
 	args := []string{
 		fmt.Sprintf("--nproc_per_node=%d", processesPerNode),
-		"--nnodes=$(WORLD_SIZE)",
-		"--node_rank=$(RANK)",
+		"--nnodes=$(PET_NNODES)",
+		"--node_rank=$(PET_NODE_RANK)",
 		"--master_addr=$(MASTER_ADDR)",
 		"--master_port=23456",
 		trainingScript,
@@ -763,12 +770,13 @@ func replicaTemplate(
 	nodeSelector map[string]any,
 	tolerations []any,
 ) map[string]any {
+	// No pod-level restartPolicy: Kubeflow overwrites it with the replica-level one (OnFailure, set in
+	// buildReplicaSpecs) and emits a warning event on every pod when they differ.
 	return map[string]any{
 		"spec": map[string]any{
-			"restartPolicy": "Never",
-			"nodeSelector":  nodeSelector,
-			"tolerations":   tolerations,
-			"volumes":       volumes,
+			"nodeSelector": nodeSelector,
+			"tolerations":  tolerations,
+			"volumes":      volumes,
 			"containers": []any{
 				map[string]any{
 					"name":            "pytorch",

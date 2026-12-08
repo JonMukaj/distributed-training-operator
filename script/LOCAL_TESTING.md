@@ -161,6 +161,26 @@ Above the 0.019 s baseline the timer recovers the injected time within 2.5 %. Wi
 delay disappears: the profile measures *exposed* data-load time (the step waiting for a batch), not the work
 the workers do in the background, which is what limits throughput. The cluster version is the `dbc-n1` CR.
 
+### 2f. One slow rank (`--dataload_delay_rank`)
+
+Only rank 0 writes `transfer_profile.json`. `--dataload_delay_rank R` applies `--dataload_delay_ms` on global
+rank R only (default -1: every rank), to see how a single slow loader appears in rank 0's profile. Two ranks on
+the one GPU (gloo), Pythia-70M, micro-batch 4, accumulation 4, 512 samples, `--dataloader_num_workers 0`,
+250 ms (expected 1.0 s per optimizer step), measured 2026-12-08:
+
+| delay on | `avg_step_s` | `avg_dataload_s` | dataload fraction | AllReduce fraction |
+|---|---|---|---|---|
+| none | 0.893 | 0.008 | 0.009 | 0.214 |
+| both ranks | 1.867 | 0.995 | 0.533 | 0.099 |
+| rank 1 only | 1.875 | 0.998 | 0.532 | 0.098 |
+| rank 0 only | 1.871 | 0.996 | 0.533 | 0.096 |
+
+A delay on rank 1 looks the same in rank 0's profile as a delay on rank 0. The reason is in transformers
+4.57: `Trainer.get_batch_samples`, which the data-load timer wraps, fetches all micro-batches of the step and
+then gathers the token count across ranks (`average_tokens_across_devices`, default True). Rank 0 waits at that
+gather for the slowest loader, so the data-load time it reports is the slowest rank's. This depends on that
+Trainer behaviour; a rank that is slow in compute rather than in loading is not covered.
+
 ## 3. script.py (standalone reference)
 
 ```bash
