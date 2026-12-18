@@ -116,12 +116,7 @@ func (r *DistributedTrainingReconciler) writeHistoryEntry(
 			TrainingSeconds:     quantityFromFloat(tk),
 			TotalWork:           quantityFromFloat(tk * pk),
 			ProvisioningSeconds: quantityFromFloat(tProvision),
-			ActualCostUSD: func() string {
-				if job.Status.Results != nil {
-					return job.Status.Results.EstimatedCostUSD
-				}
-				return ""
-			}(),
+			ActualCostUSD:       results.EstimatedCostUSD,
 		},
 	}
 
