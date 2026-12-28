@@ -1,0 +1,1 @@
+target 22m00s by the §1d rule (estimate 18m35s at 3 nodes + 75 s = 19m50s; 24m35s at 2; midpoint 22m12s). Offline pick: bytes n=3, 18m35s; Amdahl n=2, 12m11s. Set before the run.

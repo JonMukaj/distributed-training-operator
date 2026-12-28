@@ -1,0 +1,566 @@
+{
+ "run": "e5-n1-warmup",
+ "cr": "e5-n1-pythia410m-warmup",
+ "window": {
+  "start": "2026-12-28T01:38:29Z",
+  "end": "2026-12-28T01:42:35Z"
+ },
+ "pod_regex": "pj-e5-n1-pythia410m-warmup-(master|worker)-.*",
+ "step_seconds": 15,
+ "series": [
+  {
+   "metric": "DCGM_FI_DEV_GPU_UTIL",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_DEV_GPU_UTIL",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "0"
+    ],
+    [
+     1798421924.0,
+     "0"
+    ],
+    [
+     1798421939.0,
+     "0"
+    ],
+    [
+     1798421954.0,
+     "0"
+    ],
+    [
+     1798421969.0,
+     "0"
+    ],
+    [
+     1798421984.0,
+     "0"
+    ],
+    [
+     1798421999.0,
+     "0"
+    ],
+    [
+     1798422014.0,
+     "0"
+    ],
+    [
+     1798422029.0,
+     "0"
+    ],
+    [
+     1798422044.0,
+     "98"
+    ],
+    [
+     1798422059.0,
+     "98"
+    ],
+    [
+     1798422074.0,
+     "99"
+    ],
+    [
+     1798422089.0,
+     "99"
+    ],
+    [
+     1798422104.0,
+     "98"
+    ],
+    [
+     1798422119.0,
+     "98"
+    ]
+   ]
+  },
+  {
+   "metric": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "0"
+    ],
+    [
+     1798421924.0,
+     "0"
+    ],
+    [
+     1798421939.0,
+     "0"
+    ],
+    [
+     1798421954.0,
+     "0"
+    ],
+    [
+     1798421969.0,
+     "0"
+    ],
+    [
+     1798421984.0,
+     "0"
+    ],
+    [
+     1798421999.0,
+     "0"
+    ],
+    [
+     1798422014.0,
+     "0"
+    ],
+    [
+     1798422029.0,
+     "0"
+    ],
+    [
+     1798422044.0,
+     "0.304959"
+    ],
+    [
+     1798422059.0,
+     "0.304959"
+    ],
+    [
+     1798422074.0,
+     "0.338092"
+    ],
+    [
+     1798422089.0,
+     "0.338092"
+    ],
+    [
+     1798422104.0,
+     "0.339832"
+    ],
+    [
+     1798422119.0,
+     "0.339832"
+    ]
+   ]
+  },
+  {
+   "metric": "DCGM_FI_DEV_POWER_USAGE",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_DEV_POWER_USAGE",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "76.035"
+    ],
+    [
+     1798421924.0,
+     "76.098"
+    ],
+    [
+     1798421939.0,
+     "76.098"
+    ],
+    [
+     1798421954.0,
+     "76.341"
+    ],
+    [
+     1798421969.0,
+     "76.341"
+    ],
+    [
+     1798421984.0,
+     "76.14"
+    ],
+    [
+     1798421999.0,
+     "76.14"
+    ],
+    [
+     1798422014.0,
+     "76.214"
+    ],
+    [
+     1798422029.0,
+     "76.214"
+    ],
+    [
+     1798422044.0,
+     "327.322"
+    ],
+    [
+     1798422059.0,
+     "327.322"
+    ],
+    [
+     1798422074.0,
+     "306.744"
+    ],
+    [
+     1798422089.0,
+     "306.744"
+    ],
+    [
+     1798422104.0,
+     "292.35"
+    ],
+    [
+     1798422119.0,
+     "292.35"
+    ]
+   ]
+  },
+  {
+   "metric": "DCGM_FI_DEV_FB_USED",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_DEV_FB_USED",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "0"
+    ],
+    [
+     1798421924.0,
+     "0"
+    ],
+    [
+     1798421939.0,
+     "0"
+    ],
+    [
+     1798421954.0,
+     "3"
+    ],
+    [
+     1798421969.0,
+     "3"
+    ],
+    [
+     1798421984.0,
+     "3"
+    ],
+    [
+     1798421999.0,
+     "3"
+    ],
+    [
+     1798422014.0,
+     "3"
+    ],
+    [
+     1798422029.0,
+     "3"
+    ],
+    [
+     1798422044.0,
+     "21646"
+    ],
+    [
+     1798422059.0,
+     "21646"
+    ],
+    [
+     1798422074.0,
+     "21646"
+    ],
+    [
+     1798422089.0,
+     "21646"
+    ],
+    [
+     1798422104.0,
+     "21646"
+    ],
+    [
+     1798422119.0,
+     "21646"
+    ]
+   ]
+  },
+  {
+   "metric": "DCGM_FI_DEV_SM_CLOCK",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_DEV_SM_CLOCK",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "210"
+    ],
+    [
+     1798421924.0,
+     "210"
+    ],
+    [
+     1798421939.0,
+     "210"
+    ],
+    [
+     1798421954.0,
+     "210"
+    ],
+    [
+     1798421969.0,
+     "210"
+    ],
+    [
+     1798421984.0,
+     "210"
+    ],
+    [
+     1798421999.0,
+     "210"
+    ],
+    [
+     1798422014.0,
+     "210"
+    ],
+    [
+     1798422029.0,
+     "210"
+    ],
+    [
+     1798422044.0,
+     "1215"
+    ],
+    [
+     1798422059.0,
+     "1215"
+    ],
+    [
+     1798422074.0,
+     "1215"
+    ],
+    [
+     1798422089.0,
+     "1215"
+    ],
+    [
+     1798422104.0,
+     "1200"
+    ],
+    [
+     1798422119.0,
+     "1200"
+    ]
+   ]
+  },
+  {
+   "metric": "DCGM_FI_DEV_GPU_TEMP",
+   "pod": "pj-e5-n1-pythia410m-warmup-master-0",
+   "labels": {
+    "DCGM_FI_DRIVER_VERSION": "595.71.05",
+    "Hostname": "nvidia-dcgm-exporter-b7g9s",
+    "UUID": "GPU-4519ab2d-3f31-9c8e-73d8-fd3276fefd3b",
+    "__name__": "DCGM_FI_DEV_GPU_TEMP",
+    "container": "nvidia-dcgm-exporter",
+    "device": "nvidia0",
+    "endpoint": "gpu-metrics",
+    "exported_container": "pytorch",
+    "exported_namespace": "default",
+    "exported_pod": "pj-e5-n1-pythia410m-warmup-master-0",
+    "gpu": "0",
+    "instance": "10.244.92.68:9400",
+    "job": "nvidia-dcgm-exporter",
+    "modelName": "NVIDIA A100 80GB PCIe",
+    "namespace": "gpu-operator",
+    "pod": "nvidia-dcgm-exporter-b7g9s",
+    "service": "nvidia-dcgm-exporter"
+   },
+   "values": [
+    [
+     1798421909.0,
+     "39"
+    ],
+    [
+     1798421924.0,
+     "39"
+    ],
+    [
+     1798421939.0,
+     "39"
+    ],
+    [
+     1798421954.0,
+     "39"
+    ],
+    [
+     1798421969.0,
+     "39"
+    ],
+    [
+     1798421984.0,
+     "39"
+    ],
+    [
+     1798421999.0,
+     "39"
+    ],
+    [
+     1798422014.0,
+     "39"
+    ],
+    [
+     1798422029.0,
+     "39"
+    ],
+    [
+     1798422044.0,
+     "54"
+    ],
+    [
+     1798422059.0,
+     "54"
+    ],
+    [
+     1798422074.0,
+     "59"
+    ],
+    [
+     1798422089.0,
+     "59"
+    ],
+    [
+     1798422104.0,
+     "61"
+    ],
+    [
+     1798422119.0,
+     "61"
+    ]
+   ]
+  }
+ ],
+ "summary": {
+  "DCGM_FI_DEV_GPU_UTIL": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 39.333,
+    "max": 99.0,
+    "samples": 15
+   }
+  },
+  "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 0.131,
+    "max": 0.34,
+    "samples": 15
+   }
+  },
+  "DCGM_FI_DEV_POWER_USAGE": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 169.23,
+    "max": 327.322,
+    "samples": 15
+   }
+  },
+  "DCGM_FI_DEV_FB_USED": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 8659.6,
+    "max": 21646.0,
+    "samples": 15
+   }
+  },
+  "DCGM_FI_DEV_SM_CLOCK": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 610.0,
+    "max": 1215.0,
+    "samples": 15
+   }
+  },
+  "DCGM_FI_DEV_GPU_TEMP": {
+   "pj-e5-n1-pythia410m-warmup-master-0": {
+    "mean": 46.6,
+    "max": 61.0,
+    "samples": 15
+   }
+  }
+ }
+}

@@ -1,0 +1,1690 @@
+# ---------------------------------------------------------------------------
+# Campaign 2 (planned 2026-12-26): a longer job and a second model, at most 7 nodes.
+# Plan, order, predictions and decision rules: EXPERIMENTS.md section 1d.
+#
+# DRAFT: no CR in this file has run. Targets marked PROVISIONAL are set again from the
+# measured calibration run before the objective CR is applied (EXPERIMENTS.md section 1d).
+#
+# Apply ONE CR at a time by its `experiment` label (a bare `kubectl apply -f` would start
+# every CR and bill a GPU node group for each):
+#
+#   make run-experiment EXP=e5-n1            # from operator/
+#
+# Series (each has its own config hash):
+#   e5  Pythia-410M full fine-tuning, WikiText-103, 107,520 packed blocks, fp32 exchange
+#   e6  the same job with the gradient exchanged in bf16
+#   e7  Pythia-1B full fine-tuning, WikiText-103, 71,680 packed blocks, fp32 exchange
+#   e8  the Pythia-1B job with the gradient exchanged in bf16 (optional)
+#
+# What differs from the e2-n* CRs in training_v1_distributedtraining_hyperstack_gpu.yaml:
+#   * --max_train_samples: 107,520 = 256 x 420 (whole optimizer steps at every node count
+#     from 1 to 7) for Pythia-410M; 71,680 = 256 x 280 (whole steps at 1, 2, 4, 5, 7) for
+#     Pythia-1B. WikiText-103 packs into 233,554 blocks of 512 tokens (counted offline
+#     2026-12-26 with the Pythia tokenizer), so both sizes fit.
+#   * spec.dataset.split carries the work size ("train[:107520]"). The operator's config
+#     hash does not cover --max_train_samples, so without this the long Pythia-410M runs
+#     would share the hash of the short e2 runs (35,840 samples) and the solver would
+#     average their work and serial time. With pytorchSpec.command set, the operator reads
+#     spec.dataset.split only for the hash; the script still gets the work size from
+#     --max_train_samples. Keep both in step.
+#   * objective.maxNodes is 7: eight or more GPUs are not obtainable (2026-12-26).
+#   * Pythia-1B: model name, pinned revision, 48Gi pod memory (the nodes have 120 GB).
+# Everything else is identical: micro-batch 16 x accumulation 16, sequence length 512,
+# learning rate, image v2.8.0, NCCL settings.
+# ---------------------------------------------------------------------------
+---
+# ---------------------------------------------------------------------------
+# e5-n1-warmup: downloads Pythia-410M and builds the WikiText-103 cache on a new NFS disk.
+# 30 optimizer steps (7,680 blocks), about 2 min of training after the tokenisation. Not a
+# measurement: archive it as e5-n1-warmup. Its split field differs from the e5 runs, so
+# its history entry has its own config hash and cannot enter the e5 baseline.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n1-pythia410m-warmup
+  labels:
+    experiment: e5-n1-warmup
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n1-warmup
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:7680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=7680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n1: Pythia-410M, WikiText-103, 107,520 blocks, 1 node. Calibration run of the long job:
+# the only e5 history entry the first objective run (obj-e5-cold) sees. 420 optimizer steps,
+# predicted inner loop 21m52s.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n1-pythia410m
+  labels:
+    experiment: e5-n1
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n1
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# obj-e5-cold: the solver sizes the long job from ONE calibration run (e5-n1) plus the
+# exchange history of the earlier jobs (13 restored multi-node runs, other config hashes).
+# Run directly after e5-n1, before any other e5 run. Expected pick: 3 nodes.
+#
+# Before applying: confirm the pick and the target with
+#   script/venv/bin/python script/solver_whatif.py --hash <e5 hash> --model bytes --max-nodes 7 --cost 1.08 --target 20m30s
+# The series has no multi-node run yet, so the solver uses the 1-node start-up time for
+# every node count: its estimate is expected to be about 75 s below the measured time.
+# T = midpoint between (estimate for 3 nodes + 75 s) and the estimate for 2 nodes, rounded
+# down to 30 s; it must stay below the measured 1-node time (EXPERIMENTS.md section 1d).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: obj-e5-cold
+  labels:
+    experiment: obj-e5-cold
+    series: c5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-oe5-cold
+  objective:                         # no explicit topology: the solver resolves it
+    targetTime: "22m00s"   # PROVISIONAL: frozen model: solver estimate 17m06s at 3 nodes (expected measured 18m21s), 22m57s at 2
+    maxNodes: 7
+    scalingModel: bytes            # AllReduce = bytes x (a + b(n-2))
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n7: the long job at 7 nodes, the largest obtainable count: the naive "all nodes"
+# baseline for the cost comparison. 60 optimizer steps, predicted inner loop 10m02s.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n7-pythia410m
+  labels:
+    experiment: e5-n7
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n7
+  topology:
+    nodes: 7
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e6-n7: the long job at 7 nodes with the gradient exchanged in bf16. Run directly after
+# e5-n7 so the pair shares the day and the region's load. Predicted inner loop 6m35s.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e6-n7-pythia410m
+  labels:
+    experiment: e6-n7
+    series: e6
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e6-n7
+  topology:
+    nodes: 7
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+      - --grad_comm_dtype=bf16
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n2: the long job at 2 nodes. Also the count a one-run Amdahl fit (alpha = 0) would
+# pick for the obj-e5-cold target, so this run measures that alternative. 210 optimizer
+# steps, predicted inner loop 22m33s (no faster than one node).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n2-pythia410m
+  labels:
+    experiment: e5-n2
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n2
+  topology:
+    nodes: 2
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# obj-e5-warm: the solver sizes the long job from its own history (1, 2, 3 and 7 nodes).
+# Expected pick: 4 nodes, a count this series has not measured. Run after e5-n2.
+#
+# Before applying: set the target from the history on the cluster
+#   script/venv/bin/python script/solver_whatif.py --hash <e5 hash> --model bytes --max-nodes 7 --cost 1.08 --target 16m30s
+# T = midpoint between the estimates for 4 and 3 nodes, rounded down to 30 s
+# (EXPERIMENTS.md section 1d).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: obj-e5-warm
+  labels:
+    experiment: obj-e5-warm
+    series: c5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-oe5-warm
+  objective:                         # no explicit topology: the solver resolves it
+    targetTime: "16m30s"   # PROVISIONAL: frozen model says 15m26s at 4 nodes, 18m21s at 3
+    maxNodes: 7
+    scalingModel: bytes            # AllReduce = bytes x (a + b(n-2))
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e6-n4: the long job at 4 nodes with the gradient exchanged in bf16. Pairs with
+# obj-e5-warm (if it picked 4) and e5-n4. Predicted inner loop 9m38s. The run where the
+# three exchange models differ most (9 to 13 %).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e6-n4-pythia410m
+  labels:
+    experiment: e6-n4
+    series: e6
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e6-n4
+  topology:
+    nodes: 4
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+      - --grad_comm_dtype=bf16
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n4: the long job at a fixed 4 nodes: a second run at the count obj-e5-warm is expected
+# to pick (run-to-run spread where the models are judged). Run after obj-e5-warm so it
+# cannot change that run's history. Predicted inner loop 13m47s.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n4-pythia410m
+  labels:
+    experiment: e5-n4
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n4
+  topology:
+    nodes: 4
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n7-rep: identical to e5-n7 (run-to-run spread at the largest count).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n7-rep-pythia410m
+  labels:
+    experiment: e5-n7-rep
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n7-rep
+  topology:
+    nodes: 7
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n5: the long job at 5 nodes. Completes the curve from 1 to 7 nodes (added 2026-12-27).
+# Run after obj-e5-warm so that run's history stays as planned. 84 optimizer steps,
+# predicted inner loop 12m02s. First to drop if the day runs short.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n5-pythia410m
+  labels:
+    experiment: e5-n5
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n5
+  topology:
+    nodes: 5
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e5-n6: the long job at 6 nodes. Completes the curve from 1 to 7 nodes (added 2026-12-27).
+# Run after obj-e5-warm. 70 optimizer steps, predicted inner loop 10m52s. First to drop
+# if the day runs short.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n6-pythia410m
+  labels:
+    experiment: e5-n6
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n6
+  topology:
+    nodes: 6
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e7-n1-warmup: downloads Pythia-1B (1.01 B parameters, 4.05 GB gradient in fp32) and
+# checks that it fits: 30 optimizer steps (7,680 blocks). Read two numbers from it before
+# the calibration run: peak GPU memory (estimated 35 to 40 GB of 80 GB) and compute per
+# optimizer step (estimated 6 to 8 s). Not a measurement: archive it as e7-n1-warmup; own
+# config hash through the split field.
+# If it runs out of GPU memory: micro-batch 8 with accumulation 32 keeps 256 samples per
+# node and step (change batchSize, gradAccumulationSteps and the two matching flags in
+# every e7/e8 CR).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e7-n1-pythia1b-warmup
+  labels:
+    experiment: e7-n1-warmup
+    series: e7
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e7-n1-warmup
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-1b
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:7680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-1b
+      - --model_revision=f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=7680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "48Gi"
+      limits:
+        cpu: "8"
+        memory: "48Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e7-n1: Pythia-1B, WikiText-103, 71,680 blocks, 1 node. Calibration run of the second
+# model: the only e7 history entry obj-e7-cold sees. 280 optimizer steps, about 34 min of
+# training if compute is 7.2 s per step.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e7-n1-pythia1b
+  labels:
+    experiment: e7-n1
+    series: e7
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e7-n1
+  topology:
+    nodes: 1
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-1b
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:71680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-1b
+      - --model_revision=f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=71680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "48Gi"
+      limits:
+        cpu: "8"
+        memory: "48Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# obj-e7-cold: the solver sizes a model it has never run on more than one node: compute
+# from e7-n1, exchange cost per GB from the Pythia-410M runs. Run directly after e7-n1.
+# Expected pick: 4 nodes.
+#
+# The target below assumes 7.2 s of compute per step. Set it from e7-n1 before applying:
+#   script/venv/bin/python script/solver_whatif.py --hash <e7 hash> --model bytes --max-nodes 7 --cost 1.08 --target <T>
+# T = midpoint between (estimate for 4 nodes + 75 s) and the estimate for 3 nodes, rounded
+# down to 30 s (EXPERIMENTS.md section 1d).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: obj-e7-cold
+  labels:
+    experiment: obj-e7-cold
+    series: c5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-oe7-cold
+  objective:                         # no explicit topology: the solver resolves it
+    targetTime: "25m30s"   # PROVISIONAL: assumes compute 7.2 s per step; set from e7-n1, see header
+    maxNodes: 7
+    scalingModel: bytes            # AllReduce = bytes x (a + b(n-2))
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-1b
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:71680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-1b
+      - --model_revision=f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=71680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "48Gi"
+      limits:
+        cpu: "8"
+        memory: "48Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e7-n7: Pythia-1B at 7 nodes. The run that separates the exchange models best: predicted
+# exchange per step 17.25 s (bytes), 14.42 s (ring), 16.51 s (bandwidth only). 40
+# optimizer steps.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e7-n7-pythia1b
+  labels:
+    experiment: e7-n7
+    series: e7
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e7-n7
+  topology:
+    nodes: 7
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-1b
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:71680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-1b
+      - --model_revision=f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=71680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "48Gi"
+      limits:
+        cpu: "8"
+        memory: "48Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO
+---
+# ---------------------------------------------------------------------------
+# e8-n4 (optional): Pythia-1B at 4 nodes with the gradient exchanged in bf16. Set nodes to
+# the count obj-e7-cold picked if it was not 4. Predicted exchange per step 5.94 s at 4
+# nodes.
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e8-n4-pythia1b
+  labels:
+    experiment: e8-n4
+    series: e8
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e8-n4
+  topology:
+    nodes: 4
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-1b
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:71680]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-1b
+      - --model_revision=f73d7dcc545c8bd326d8559c8ef84ffe92fea6b2
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=71680
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+      - --grad_comm_dtype=bf16
+    resources:
+      requests:
+        cpu: "8"
+        memory: "48Gi"
+      limits:
+        cpu: "8"
+        memory: "48Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO

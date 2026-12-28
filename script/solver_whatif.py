@@ -726,7 +726,13 @@ def main():
         keep = {int(x) for x in a.subset.split(",")}
         es = [e for e in es if e["nodes"] in keep]
     if len({e["nodes"] for e in es}) < 2:
-        sys.exit("need history at two or more distinct node counts")
+        if a.loo or a.compare:
+            sys.exit("need history at two or more distinct node counts")
+        # A job with one calibration run (EXPERIMENTS.md section 1d). The operator solves it: Amdahl gets alpha = 0
+        # (estimateAlpha with one node count), the communication models take the AllReduce fit from the other series.
+        print(f"[note] one node count in this series (n={es[0]['nodes']}): Amdahl assumes linear scaling (alpha = 0); "
+              f"the communication-aware model uses its own compute, data load and serial time and the network fit "
+              f"of the other series", file=sys.stderr)
 
     if a.loo:
         loo(es)
