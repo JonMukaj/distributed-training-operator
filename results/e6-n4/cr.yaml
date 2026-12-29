@@ -1,0 +1,156 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"training.distributedtraining.io/v1","kind":"DistributedTraining","metadata":{"annotations":{},"labels":{"experiment":"e6-n4","series":"e6"},"name":"e6-n4-pythia410m","namespace":"default"},"spec":{"backend":"pytorch","dataset":{"name":"wikitext/wikitext-103-raw-v1","split":"train[:107520]"},"hardware":{"machineType":"n3-A100x1-spot","nodePoolName":"dj-e6-n4","type":"gpu"},"model":{"name":"EleutherAI/pythia-410m","trainingScript":"/workspace/scripts/finetune.py"},"optimization":{"lora":{"enabled":false},"mixedPrecision":"bf16"},"outputPVCName":"distributed-training-output-pvc","pytorchSpec":{"command":["torchrun","--nproc_per_node=1","--nnodes=$(WORLD_SIZE)","--node_rank=$(RANK)","--master_addr=$(MASTER_ADDR)","--master_port=23456","/workspace/scripts/finetune.py","--model_name_or_path=EleutherAI/pythia-410m","--model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f","--output_dir=/mnt/output/checkpoints","--dataset_name=wikitext","--dataset_config_name=wikitext-103-raw-v1","--dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512","--pack_text=true","--max_seq_length=512","--max_train_samples=107520","--max_eval_samples=1000","--validation_split_percentage=0.2","--use_lora=false","--per_device_train_batch_size=16","--per_device_eval_batch_size=8","--learning_rate=2e-5","--num_train_epochs=1","--max_steps=-1","--gradient_accumulation_steps=16","--max_grad_norm=1.0","--warmup_ratio=0.1","--logging_steps=5","--save_strategy=no","--overwrite_output_dir=True","--do_train=True","--do_eval=True","--bf16=True","--ddp_backend=nccl","--ddp_find_unused_parameters=False","--dataloader_num_workers=2","--report_to=none","--profile_warmup_steps=3","--grad_comm_dtype=bf16"],"env":[{"name":"HF_HOME","value":"/mnt/output/hf-cache"},{"name":"HF_HUB_DISABLE_XET","value":"1"},{"name":"NCCL_DEBUG","value":"INFO"}],"image":"jmukaj/gpu-fine-tuner-hf:v2.8.0","resources":{"limits":{"cpu":"8","memory":"24Gi","nvidia.com/gpu":"1"},"requests":{"cpu":"8","memory":"24Gi"}}},"topology":{"nodes":4,"processesPerNode":1},"training":{"batchSize":16,"ddpBackend":"nccl","epochs":1,"gradAccumulationSteps":16,"learningRate":"2e-5","maxSteps":-1}}}
+  creationTimestamp: "2026-12-29T03:55:59Z"
+  finalizers:
+  - training.distributedtraining.io/cleanup
+  generation: 1
+  labels:
+    experiment: e6-n4
+    series: e6
+  name: e6-n4-pythia410m
+  namespace: default
+  resourceVersion: "74998"
+  uid: 00c8ed4f-928a-4064-8d81-75bc9edf124e
+spec:
+  backend: pytorch
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: train[:107520]
+  hardware:
+    gpuCount: 1
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e6-n4
+    type: gpu
+  model:
+    cacheDir: /mnt/output/hf-cache
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  optimization:
+    lora:
+      alpha: 8
+      dropout: "0.1"
+      enabled: false
+      rank: 4
+    mixedPrecision: bf16
+  outputPVCName: distributed-training-output-pvc
+  pytorchSpec:
+    command:
+    - torchrun
+    - --nproc_per_node=1
+    - --nnodes=$(WORLD_SIZE)
+    - --node_rank=$(RANK)
+    - --master_addr=$(MASTER_ADDR)
+    - --master_port=23456
+    - /workspace/scripts/finetune.py
+    - --model_name_or_path=EleutherAI/pythia-410m
+    - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+    - --output_dir=/mnt/output/checkpoints
+    - --dataset_name=wikitext
+    - --dataset_config_name=wikitext-103-raw-v1
+    - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+    - --pack_text=true
+    - --max_seq_length=512
+    - --max_train_samples=107520
+    - --max_eval_samples=1000
+    - --validation_split_percentage=0.2
+    - --use_lora=false
+    - --per_device_train_batch_size=16
+    - --per_device_eval_batch_size=8
+    - --learning_rate=2e-5
+    - --num_train_epochs=1
+    - --max_steps=-1
+    - --gradient_accumulation_steps=16
+    - --max_grad_norm=1.0
+    - --warmup_ratio=0.1
+    - --logging_steps=5
+    - --save_strategy=no
+    - --overwrite_output_dir=True
+    - --do_train=True
+    - --do_eval=True
+    - --bf16=True
+    - --ddp_backend=nccl
+    - --ddp_find_unused_parameters=False
+    - --dataloader_num_workers=2
+    - --report_to=none
+    - --profile_warmup_steps=3
+    - --grad_comm_dtype=bf16
+    env:
+    - name: HF_HOME
+      value: /mnt/output/hf-cache
+    - name: HF_HUB_DISABLE_XET
+      value: "1"
+    - name: NCCL_DEBUG
+      value: INFO
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    masterReplicas: 1
+    resources:
+      limits:
+        cpu: "8"
+        memory: 24Gi
+        nvidia.com/gpu: "1"
+      requests:
+        cpu: "8"
+        memory: 24Gi
+  restartPolicy: Never
+  topology:
+    nodes: 4
+    processesPerNode: 1
+  training:
+    batchSize: 16
+    ddpBackend: nccl
+    epochs: 1
+    gradAccumulationSteps: 16
+    learningRate: "2e-5"
+    loggingSteps: 10
+    maxSteps: -1
+    saveStrategy: epoch
+    saveTotalLimit: 2
+    validationSplit: "0.2"
+    warmupSteps: 0
+status:
+  finishTime: "2026-12-29T04:19:10Z"
+  gkeOperationID: delete:1724
+  jobName: pj-e6-n4-pythia410m
+  jobSubmittedAt: "2026-12-29T04:05:43Z"
+  message: job complete — 25 metrics collected
+  phase: Succeeded
+  provisioningStartTime: "2026-12-29T03:56:19Z"
+  results:
+    bottleneck: communication-bound
+    bottleneckMargin: "0.068"
+    collectionTime: 6s
+    estimatedCostUSD: "1.5120"
+    metrics:
+      allreduceBandwidthMBs: "456.6273"
+      allreduceFraction: "0.458659"
+      checkpointSizeBytes: "1624948680"
+      computeFraction: "0.531950"
+      dataloadFraction: "0.009247"
+      gradCommDtype: bf16
+      gradSizeBytes: "1621336064"
+      loss: "2.6261"
+      nfsReadBandwidthMBs: "16.7275"
+      nfsReadBytes: "91602944"
+      nfsServerReadBandwidthMBs: "16.7275"
+      nfsServerReadBytes: "91602944"
+      nfsServerWriteBytes: "1624940791"
+      nfsWriteBandwidthMBs: "2.7438"
+      nfsWriteBytes: "1624961024"
+      perplexity: "13.8191"
+      samplesPerNodeStep: "256"
+      samplesPerSecond: "174.4150"
+      stepAllreduceSeconds: "2.663008"
+      stepComputeSeconds: "3.088542"
+      stepDataloadSeconds: "0.053688"
+      totalAllreduceBytes: "124032208896"
+      totalAllreduceSeconds: "271.6268"
+      totalSamples: "107520"
+      trainRuntimeSeconds: "616.461"
+    provisioningTime: 9m4s
+    trainingTime: 11m56s
+  startTime: "2026-12-29T03:55:59Z"
+  trainingStartTime: "2026-12-29T04:06:32Z"

@@ -1,0 +1,1 @@
+Degraded allocation: pre-training probe 283 MB/s (all other runs 402-536), data loading 2.72 s/step (normal 0.05), NFS read 0.4 MB/s (normal 16), provisioning 12m26s. Compute per step normal. Repeat: e5-n5-rep.

@@ -1,0 +1,95 @@
+# ---------------------------------------------------------------------------
+# e5-n2: the long job at 2 nodes. Also the count a one-run Amdahl fit (alpha = 0) would
+# pick for the obj-e5-cold target, so this run measures that alternative. 210 optimizer
+# steps, predicted inner loop 22m33s (no faster than one node).
+# ---------------------------------------------------------------------------
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTraining
+metadata:
+  name: e5-n2-rep-pythia410m
+  labels:
+    experiment: e5-n2-rep
+    series: e5
+spec:
+  backend: pytorch
+  hardware:
+    type: gpu
+    machineType: n3-A100x1-spot
+    nodePoolName: dj-e5-n2-rep
+  topology:
+    nodes: 2
+    processesPerNode: 1
+  outputPVCName: distributed-training-output-pvc
+  model:
+    name: EleutherAI/pythia-410m
+    trainingScript: /workspace/scripts/finetune.py
+  dataset:
+    name: wikitext/wikitext-103-raw-v1
+    split: "train[:107520]"          # work size, part of the config hash (see file header)
+  training:
+    batchSize: 16
+    learningRate: "2e-5"
+    epochs: 1
+    maxSteps: -1
+    gradAccumulationSteps: 16
+    ddpBackend: nccl
+  optimization:
+    mixedPrecision: bf16
+    lora:
+      enabled: false
+  pytorchSpec:
+    image: jmukaj/gpu-fine-tuner-hf:v2.8.0
+    command:
+      - torchrun
+      - --nproc_per_node=1
+      - --nnodes=$(WORLD_SIZE)
+      - --node_rank=$(RANK)
+      - --master_addr=$(MASTER_ADDR)
+      - --master_port=23456
+      - /workspace/scripts/finetune.py
+      - --model_name_or_path=EleutherAI/pythia-410m
+      - --model_revision=9879c9b5f8bea9051dcb0e68dff21493d67e9d4f
+      - --output_dir=/mnt/output/checkpoints
+      - --dataset_name=wikitext
+      - --dataset_config_name=wikitext-103-raw-v1
+      - --dataset_cache_directory=/mnt/output/hf-cache/datasets-packed512
+      - --pack_text=true
+      - --max_seq_length=512
+      - --max_train_samples=107520
+      - --max_eval_samples=1000
+      - --validation_split_percentage=0.2
+      - --use_lora=false
+      - --per_device_train_batch_size=16
+      - --per_device_eval_batch_size=8
+      - --learning_rate=2e-5
+      - --num_train_epochs=1
+      - --max_steps=-1
+      - --gradient_accumulation_steps=16
+      - --max_grad_norm=1.0
+      - --warmup_ratio=0.1
+      - --logging_steps=5
+      - --save_strategy=no
+      - --overwrite_output_dir=True
+      - --do_train=True
+      - --do_eval=True
+      - --bf16=True
+      - --ddp_backend=nccl
+      - --ddp_find_unused_parameters=False
+      - --dataloader_num_workers=2
+      - --report_to=none
+      - --profile_warmup_steps=3
+    resources:
+      requests:
+        cpu: "8"
+        memory: "24Gi"
+      limits:
+        cpu: "8"
+        memory: "24Gi"
+        nvidia.com/gpu: "1"
+    env:
+      - name: HF_HOME
+        value: /mnt/output/hf-cache
+      - name: HF_HUB_DISABLE_XET
+        value: "1"
+      - name: NCCL_DEBUG
+        value: INFO

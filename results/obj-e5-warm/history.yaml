@@ -1,0 +1,35 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTrainingHistory
+metadata:
+  creationTimestamp: "2026-12-29T03:52:50Z"
+  generateName: djh-obj-e5-warm-
+  generation: 1
+  labels:
+    config-hash: 95db3bd39c46c00cd1e03aac1cc0d10c94a849c3a7bab4cd565725c9d7d61ee
+  name: djh-obj-e5-warm-2gfds
+  namespace: default
+  resourceVersion: "65816"
+  uid: a61c68e2-c906-470c-97e2-dd21c067c202
+spec:
+  actualCostUSD: "1.8024"
+  allReduceBandwidthMBs: "460.3653"
+  allReduceFraction: "0.635350"
+  backend: pytorch
+  computeFraction: "0.358215"
+  configHash: 95db3bd39c46c00cd1e03aac1cc0d10c94a849c3a7bab4cd565725c9d7d61ee
+  dataloadFraction: "0.006319"
+  gradCommDtype: fp32
+  gradSizeBytes: 1621336064
+  innerSeconds: "881.389"
+  machineType: n3-A100x1-spot
+  nfsReadBandwidthMBs: "17.0924"
+  nodes: 4
+  provisioningSeconds: "524"
+  samplesPerNodeStep: 256
+  stepAllReduceSeconds: "5.282770"
+  stepComputeSeconds: "2.978469"
+  stepDataloadSeconds: "0.052542"
+  throughput: 109938650307n
+  totalAllReduceBytes: 248064417792
+  totalWork: "107520"
+  trainingSeconds: "978"

@@ -1,0 +1,17 @@
+{
+    "allreduce_bandwidth_MBs": 460.36533977700645,
+    "allreduce_fraction": 0.6353495382346597,
+    "compute_fraction": 0.35821528077039877,
+    "dataload_fraction": 0.006319143832794664,
+    "epoch": 1.0,
+    "grad_size_bytes": 1621336064,
+    "hook_coverage": 1.0,
+    "nfs_read_bandwidth_MBs": 17.09236091131473,
+    "nfs_read_bytes": 91602944,
+    "total_allreduce_bytes": 248064417792,
+    "train_loss": 2.74936101096017,
+    "train_runtime": 881.3885,
+    "train_samples": 107520,
+    "train_samples_per_second": 121.989,
+    "train_steps_per_second": 0.119
+}

@@ -1,0 +1,35 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTrainingHistory
+metadata:
+  creationTimestamp: "2026-12-29T07:34:30Z"
+  generateName: djh-e6-n7-pythia410m-
+  generation: 1
+  labels:
+    config-hash: d603762417780980d07a488cb4df03b89880b5fb1f9f2653b0506e13ac20304
+  name: djh-e6-n7-pythia410m-fhnfw
+  namespace: default
+  resourceVersion: "145079"
+  uid: 1cae0c39-381c-4573-8298-87fa093b8a1d
+spec:
+  actualCostUSD: "2.1987"
+  allReduceBandwidthMBs: "382.1491"
+  allReduceFraction: "0.535895"
+  backend: pytorch
+  computeFraction: "0.454502"
+  configHash: d603762417780980d07a488cb4df03b89880b5fb1f9f2653b0506e13ac20304
+  dataloadFraction: "0.009396"
+  gradCommDtype: bf16
+  gradSizeBytes: 1621336064
+  innerSeconds: "414.601"
+  machineType: n3-A100x1-spot
+  nfsReadBandwidthMBs: "22.8767"
+  nodes: 7
+  provisioningSeconds: "525"
+  samplesPerNodeStep: 256
+  stepAllReduceSeconds: "3.636582"
+  stepComputeSeconds: "3.084250"
+  stepDataloadSeconds: "0.063763"
+  throughput: 205977011495n
+  totalAllReduceBytes: 79213847698
+  totalWork: "107520"
+  trainingSeconds: "522"
