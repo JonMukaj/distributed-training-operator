@@ -32,7 +32,10 @@ put anomalies in `results/<RUN>/notes.txt` and regenerate.
 | 2026-12-29 | e6-n4 | e6 | fixed | 4 | 9m04s | 11m56s | 10m16s | 150.2 | - | communication-bound | 2.626 | 1.51 |  |
 | 2026-12-29 | e5-n4 | e5 | fixed | 4 | 7m44s | 16m39s | 15m05s | 107.6 | 0.578 | communication-bound | 2.627 | 1.76 |  |
 | 2026-12-29 | e5-n3 | e5 | fixed | 3 | 7m24s | 19m23s | 18m03s | 92.5 | 0.693 | communication-bound | 2.618 | 1.45 |  |
-| 2026-12-29 | e5-n5 | e5 | fixed | 5 | 12m26s | 20m44s | 18m42s | 86.4 | 0.814 | communication-bound | 2.635 | 2.98 | Degraded allocation: pre-training probe 283 MB/s (all other runs 402-536), data loading 2.72 s/step (normal 0.05), NFS read 0.4 MB/s (normal 16), provisioning 12m26s. Compute per step normal. Repeat: e5-n5-rep. |
+| 2026-12-29 | e5-n5 | e5 | degraded | 5 | 12m26s | 20m44s | 18m42s | 86.4 | 0.814 | communication-bound | 2.635 | 2.98 | Degraded allocation: pre-training probe 283 MB/s (all other runs 402-536), data loading 2.72 s/step (normal 0.05), NFS read 0.4 MB/s (normal 16), provisioning 12m26s. Compute per step normal. Repeat: e5-n5-rep. |
 | 2026-12-29 | e5-n5-rep | e5 | repeat | 5 | 9m25s | 14m49s | 13m13s | 120.9 | 0.510 | communication-bound | 2.636 | 2.18 |  |
 | 2026-12-29 | e5-n7 | e5 | fixed | 7 | 9m26s | 13m01s | 11m14s | 137.7 | 0.457 | communication-bound | 2.650 | 2.83 |  |
 | 2026-12-29 | e6-n7 | e6 | fixed | 7 | 8m45s | 8m42s | 6m55s | 206.0 | - | communication-bound | 2.649 | 2.20 |  |
+| 2026-12-30 | e7-n1 | e7 | fixed | 1 | 5m44s | 27m22s | 25m38s | 43.7 | - | compute-bound | 2.438 | 0.60 |  |
+| 2026-12-30 | obj-e7-cold | e7 | objective | 4 | 12m46s | 24m25s | 22m47s | 48.9 | 0.856 | communication-bound | 2.475 | 2.68 | target 25m30s by the §1d rule (estimate 22m57s at 4 nodes + 75 s = 24m12s; 27m03s at 3; midpoint 25m37s). Offline pick: bytes n=4, 22m57s; Amdahl n=2, 13m41s. Set before the run.; Live pick as archived in cr.yaml. |
+| 2026-12-30 | e8-n4 | e8 | fixed | 4 | 8m04s | 16m13s | 14m36s | 73.7 | - | communication-bound | 2.475 | 1.75 |  |

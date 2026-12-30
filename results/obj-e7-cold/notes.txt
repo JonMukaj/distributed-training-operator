@@ -1,0 +1,2 @@
+target 25m30s by the §1d rule (estimate 22m57s at 4 nodes + 75 s = 24m12s; 27m03s at 3; midpoint 25m37s). Offline pick: bytes n=4, 22m57s; Amdahl n=2, 13m41s. Set before the run.
+Live pick as archived in cr.yaml.

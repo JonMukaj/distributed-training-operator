@@ -119,7 +119,8 @@ def load_runs(results, include_warmups=False):
             # "cold": the run built the dataset cache inside its training window (archived as <name>-cold).
             # Inner loop and profile are valid, the wall clock is not: listed, but kept out of baselines,
             # the variance table and every model fit.
-            "kind": "cold" if sw.is_cold(d.name) else "objective" if objective
+            # "degraded": notes.txt marks a slow allocation (see sw.is_degraded); listed, excluded the same way.
+            "kind": "cold" if sw.is_cold(d.name) else "degraded" if sw.is_degraded(d) else "objective" if objective
                     else ("repeat" if labels.get("experiment", "").endswith("-rep") else "fixed"),
             "machine": spec.get("machineType", ""),
             "work": W, "train_s": T, "prov_s": prov, "inner_s": inner,
@@ -244,7 +245,7 @@ def name_series(runs):
 
 
 def short(r):
-    tag = {"objective": " (solver)", "repeat": " (repeat)", "cold": " (cold cache)"}.get(r["kind"], "")
+    tag = {"objective": " (solver)", "repeat": " (repeat)", "cold": " (cold cache)", "degraded": " (degraded)"}.get(r["kind"], "")
     return f"{r['series']} n={r['nodes']}{tag}"
 
 
@@ -258,7 +259,7 @@ def add_scaling(runs):
                  speedup_wall=None, speedup_inner=None)
     for s in {r["series"] for r in runs}:
         rs = [r for r in runs if r["series"] == s]
-        base = [r for r in rs if r["nodes"] == 1 and r["kind"] != "cold"]
+        base = [r for r in rs if r["nodes"] == 1 and r["kind"] not in ("cold", "degraded")]
         if not base:
             continue
         for tag, key in (("wall", "P_wall"), ("inner", "P_inner")):
@@ -654,7 +655,7 @@ def build_tables(runs, results, T):
     var = []
     for s in sorted({r["series"] for r in rs}):
         for n in sorted({r["nodes"] for r in rs if r["series"] == s}):
-            g = [r for r in rs if r["series"] == s and r["nodes"] == n and r["train_s"] and r["kind"] != "cold"]
+            g = [r for r in rs if r["series"] == s and r["nodes"] == n and r["train_s"] and r["kind"] not in ("cold", "degraded")]
             if len(g) < 2:
                 continue
             t = [r["train_s"] for r in g]
@@ -764,10 +765,14 @@ FIXED_SLOT = {"e1": 0, "e2": 1, "lora": 2}   # colour follows the series, whatev
 
 def series_style(series):
     free = [i for i in range(3) if i not in FIXED_SLOT.values()]
+    extra = [(INK2, "D"), (MUTED, "v"), (INK, "P")]     # series beyond the three colour slots stay distinguishable
     style = {}
     for s in sorted(series):
-        i = FIXED_SLOT.get(s, free.pop(0) if free else 2)
-        style[s] = (SLOT[i], MARKERS[i])
+        if s in FIXED_SLOT or free:
+            i = FIXED_SLOT.get(s, free.pop(0) if s not in FIXED_SLOT else None)
+            style[s] = (SLOT[i], MARKERS[i])
+        else:
+            style[s] = extra.pop(0) if extra else (SLOT[2], MARKERS[2])
     return style
 
 
@@ -800,7 +805,7 @@ def fig_breakdown(runs, out):
 
 def fig_scaling(runs, out):
     import matplotlib.pyplot as plt
-    have = [r for r in runs if r["speedup_wall"] is not None and r["kind"] != "cold"]
+    have = [r for r in runs if r["speedup_wall"] is not None and r["kind"] not in ("cold", "degraded")]
     multi = {r["series"] for r in have if r["nodes"] > 1}      # a series with one node count has no scaling to show
     have = [r for r in have if r["series"] in multi]
     if not have:
@@ -927,7 +932,7 @@ def fig_exchange(runs, results, out):
     not, because its per-hop term does not shrink with the bytes."""
     import matplotlib.pyplot as plt
     pts = [(r, exchange_point(r)) for r in order(runs)]
-    pts = [(r, x) for r, x in pts if x]
+    pts = [(r, x) for r, x in pts if x and r["kind"] != "degraded"]
     if len({r["nodes"] for r, _ in pts}) < 2:
         return print("[skip] fig_exchange_models: needs multi-node runs at two node counts")
     entries = [e for e in sw.load(results, None) if sw._instrumented(e)]
@@ -944,10 +949,10 @@ def fig_exchange(runs, results, out):
     ax.plot(grid, [per_gb("hop_bw", n, "fp32") for n in grid], color=MUTED, linewidth=1.4, linestyle=(0, (1, 2)), zorder=2)
     ax.plot(grid, [per_gb("hop_bw", n, "bf16") for n in grid], color=MUTED, linewidth=1.4, linestyle=(0, (1, 2)), zorder=2)
     lab = lambda key, dt, text, dy=0.0: ax.text(nmax + 0.15, per_gb(key, nmax, dt) + dy, text, color=INK2, fontsize=8, va="center")
-    lab("bytes", "fp32", "bytes model")
+    lab("bytes", "fp32", "bytes model", dy=0.12)
     lab("bw_only", "fp32", "bandwidth only")
     lab("hop_bw", "fp32", "per-hop, fp32")
-    lab("hop_bw", "bf16", "per-hop, bf16")
+    lab("hop_bw", "bf16", "per-hop, bf16", dy=-0.12)
     synthetic = lambda r: bool((r.get("tp") or {}).get("synthetic"))
     seen = set()
     for r, (gb, ar, probe) in pts:
@@ -1034,7 +1039,7 @@ def fig_solver(runs, results, out):
         x = np.arange(len(loo))
         ax.bar(x - 0.19, [p / 60 for _, p, _ in loo], 0.36, color=SLOT[0], edgecolor=SURFACE, linewidth=1.5, label="predicted (n held out)")
         ax.bar(x + 0.19, [a / 60 for _, _, a in loo], 0.36, color=SLOT[1], edgecolor=SURFACE, linewidth=1.5, label="measured")
-        ax.set_xticks(x, [lab.replace(" ", "\n") for lab, _, _ in loo], fontsize=8)
+        ax.set_xticks(x, [lab for lab, _, _ in loo], fontsize=7, rotation=90)
         ax.set_ylabel("training time (min)")
         ax.set_title("Leave-one-node-count-out")
         ax.set_ylim(0, max(max(p, a) for _, p, a in loo) / 60 * 1.3)
@@ -1081,7 +1086,7 @@ def fig_provisioning(runs, out):
         v = np.array([r["prov_s"] / 60 for r in pv if r["nodes"] == n])
         ax.scatter(i + rng.uniform(-0.12, 0.12, len(v)), v, s=55, color=SLOT[0], edgecolor=SURFACE, linewidth=2, zorder=3)
         ax.plot([i - 0.25, i + 0.25], [np.median(v)] * 2, color=INK, linewidth=2, zorder=4)
-        ax.text(i + 0.3, np.median(v), f"median {np.median(v):.1f}", fontsize=8, color=INK2, va="center")
+        ax.text(i, max(v) + 0.45, f"median\n{np.median(v):.1f}", fontsize=7, color=INK2, va="bottom", ha="center")
     ax.set_xticks(range(len(ns)), [str(n) for n in ns])
     ax.set_xlabel("nodes in the job")
     ax.set_ylabel("provisioning time (min)")

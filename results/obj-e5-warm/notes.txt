@@ -1,0 +1,2 @@
+target 16m30s by the §1d rule (estimate 15m27s at 4 nodes, 18m25s at 3; midpoint 16m56s). Offline pick: bytes n=4, 15m27s. Deviation from plan: run before e5-n7 and e6-n7 (no stock above 4 nodes on 2026-12-29); history holds this job at 1, 2 (three runs) and 3 nodes.
+Live pick: 4 nodes, bytes, estimate 15m27s, estimatedCost 1.6407.

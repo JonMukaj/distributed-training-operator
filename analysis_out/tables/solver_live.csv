@@ -1,2 +1,5 @@
 run,target,predicted n,actual n,predicted training,actual training,signed error,abs error,target met,predicted cost $,actual cost $ (incl. provisioning)
 obj-e1-smoke,10m00s,2,2,8m11s,8m55s,-8.2%,8.2%,yes,0.58,0.56
+obj-e5-cold,22m00s,3,3,18m35s,22m03s,-15.7%,15.7%,NO,1.28,1.63
+obj-e5-warm,16m30s,4,4,15m27s,16m18s,-5.2%,5.2%,yes,1.64,1.80
+obj-e7-cold,25m30s,4,4,22m57s,24m25s,-6.0%,6.0%,yes,2.06,2.68

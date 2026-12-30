@@ -1,6 +1,6 @@
 # Project state — read this first
 
-Last updated 2026-11-29. The single entry point for a fresh session: what the project is, what the thesis
+Last updated 2026-12-30 (section 2, campaign 2). The single entry point: what the project is, what the thesis
 claims, the results so far, what is done, and what to do next.
 
 | File | Use |
@@ -9,7 +9,7 @@ claims, the results so far, what is done, and what to do next.
 | `EXPERIMENTS.md` | runbook for experiment days: pre-flight, run matrix and order, per-run checks, failure playbook |
 | `docs/PROJECT.md` | this file: claim, scope, results, findings, chapter plan, next steps |
 | `docs/METRICS.md` | Grafana panels and thesis figures: what each shows and how it is computed |
-| `docs/NEXT_STEPS.md` | **the ordered checklist** for the remaining runs and the thesis; tick items there, keep its Status line current |
+| `docs/NEXT_STEPS.md` | **the ordered checklist** for the remaining cluster runs (campaign 2 only since 2026-12-26; the thesis checklist is in its git history); tick items there, keep its Status line current |
 | `docs/SCALING_MODELS.md` | the three solver models (Amdahl, communication, bytes) explained for others: equations, inputs, the evidence for and against each, objections and answers. Rewritten 2026-12-08 |
 | `docs/THESIS_STANDARD.md` | the reference thesis (`main.pdf`): its standard, our gap list and fixes, candidate references, format checklist |
 | `script/LOCAL_TESTING.md` | run the training script on the local GPU |
@@ -47,7 +47,7 @@ Analysis.* Target about 80 pages.
 - **RQ3 (intervention).** Does exchanging gradients in bf16 instead of fp32 recover the efficiency lost to
   communication, and can the model predict this effect in advance?
 
-**Central claim (2026-12-08; the user's working claim, no advisor sign-off step).**
+**Central claim (2026-12-08; the author's working claim, no advisor sign-off step).**
 
 > An operator that records, in every run, how the training step divides into computation, gradient exchange and
 > data loading can size the next run from its own history: the decomposition predicts across the step from one
@@ -92,7 +92,16 @@ outstanding 10-node runs and the node-scaling probe, predictions in `EXPERIMENTS
 blocking probe inside each run (256 MiB as bucket-sized chunks issued together, no training running) follows the ring bandwidth term (about 440 MB/s wire rate from 2 to 10
 nodes), while the exchange during training rises from 0.86x to 1.41x of it.
 
-Open points, the user's to decide: spending the remaining cluster days on repeats at 5, 7 and 10 nodes;
+**After campaign 2 (2026-12-30).** The 16 runs of campaign 2 are archived (34 runs in all). With every parameter
+frozen on campaign 1, the three exchange forms predict the inner loop of the 13 valid multi-node runs with mean
+errors of 5.6 % (ring), 6.1 % (bandwidth only) and 7.9 % (`bytes`); `bytes` is outside its 6 % limit and no form
+leads by the 3 points fixed in advance. The numbers in the evidence table and the paragraph above are those of
+campaign 1 only: the pooled fit over all 26 multi-node runs now gives 5.2 % (ring), 6.0 % (bandwidth only) and
+6.8 % (`bytes`). What holds: constant compute, the step at the second node, throughput models off by 15 to 30 %,
+exchange time proportional to bytes (bf16 gain predicted within 0.12 in advance), and a spread of up to 30 % in
+exchange time between node pools. Outcome by rule: `EXPERIMENTS.md` §1d. Thesis: Sections 5.2 to 5.4, 6.6.3.
+
+Open points, the author's to decide: spending the remaining cluster days on repeats at 5, 7 and 10 nodes;
 fixed-samples speedups stated with the quality caveat; related work (Cynthia, Srifty, node autoscaling).
 
 **Review against the reference thesis (2026-11-29, `docs/THESIS_STANDARD.md`).** Engineering, measurement validation
@@ -101,7 +110,7 @@ and the finding itself exceed the reference; the gaps are repetition (one run pe
 points above: one question, *can the operator's own run history yield a scaling model that right-sizes training
 jobs, and why does the single-α model fail*; the operator is the vehicle, the transfer analysis the evidence.
 
-## 3. Scope decisions (settled; do not reopen without the user)
+## 3. Scope decisions (settled; do not reopen without the author)
 
 - **All measurements on Hyperstack**, CANADA-1, flavor `n3-A100x1-spot` at $1.08/node-hour. `n3-L40x1` ($1.00)
   was used only for the LoRA pilot; on-demand `n3-A100x1` is $1.35.
@@ -117,6 +126,12 @@ jobs, and why does the single-α model fail*; the operator is the vehicle, the t
   reported from repeats.
 - **Future Work:** node-locality/zone scheduling, α decomposition, Pythia-1B, `/dev/shm` series, GKE-vs-Hyperstack
   performance, transport tuning for the NCCL gap (finding 11).
+- **Changed by the author on 2026-12-26 (campaign 2).** Eight or more GPUs are not obtainable on Hyperstack, so no
+  further 10-node run. Three points above no longer hold as written: a second model (Pythia-1B) is part of the
+  evaluation, not future work; the run matrix is reopened with `EXPERIMENTS.md` §1d (a longer Pythia-410M job on
+  WikiText in fp32 and bf16, and Pythia-1B, all at 7 nodes or fewer, predictions recorded before the runs); the
+  bf16 runs on WikiText return through that long job. The 18 archived runs are campaign 1, on which the models
+  were built. Planned, not run (2026-12-26).
 
 ## 4. Repo map
 
@@ -263,8 +278,8 @@ replay; the E1 archives.
 - Untriaged: `old-results/`, `distributedtraining-llm-gpu-*/`, `script/nccl-probe/`, `script/nccl_*`,
   `warmup-info.log`. `test.py` must not be committed.
 
-**Images:** operator `v3.7.0` was built from the uncommitted tree on HEAD `dab6e89` and pushed on 2026-12-08 (digest `sha256:a7a4c546e1198235de9705b65199868e774e9813c26864c9ca21bc70ef42335e`): teardown on failure, `--job-start-timeout`, `scalingModel: bytes`, spec immutability, PET rank variables. Not deployed yet; the CRD must be re-applied with it. `v3.6.0` is untouched (the archived runs up to 2026-12-02 used it). `config/manager/kustomization.yaml` now pins operator `v3.7.0` and the E2/E3/`dbc-n1` CRs use training
-image `v2.8.0`. Confirm both tags exist on Docker Hub before the next run (the user builds and pushes).
+**Images:** operator `v3.7.0` was built from the uncommitted tree on HEAD `dab6e89` and pushed on 2026-12-08 (digest `sha256:a7a4c546e1198235de9705b65199868e774e9813c26864c9ca21bc70ef42335e`): teardown on failure, `--job-start-timeout`, `scalingModel: bytes`, spec immutability, PET rank variables. Not deployed yet; the CRD must be re-applied with it. `v3.6.0` is untouched (the archived runs up to 2026-12-02 used it). `v3.7.1` (pushed 2026-12-18, digest `sha256:3410980a7be5d16a39553e998ee6750f54d3adfbc62c053a9703d075f6ec974e`) is `v3.7.0` plus the history fix: `ActualCostUSD` is read from the results of the run, not from `job.Status.Results`. `config/manager/kustomization.yaml` now pins operator `v3.7.1` and the E2/E3/`dbc-n1` CRs use training
+image `v2.8.0`. Confirm both tags exist on Docker Hub before the next run (the author builds and pushes).
 
 **Cluster:** destroyed 2026-11-27; the overlay now carries cluster ID 2102. A new cluster needs a warm-up per
 dataset, because a rebuild deletes the NFS cache (finding 9).
@@ -382,11 +397,11 @@ Front and back matter (faculty format, `docs/THESIS_STANDARD.md` §5): English a
 tables, figures and listings; acronyms. Appendices: A source-code link to a tagged commit; B example CRs,
 `transfer_profile.json` schema, raw results of every run; C documentation of AI tool usage (mandatory in the reference).
 
-## 10. Working agreements with the user
+## 10. Working agreements
 
-- **Do not touch a live cluster** unless the user says so; when investigating, only read.
-- **The user builds and pushes images.** Do not push to Docker Hub or any remote.
-- **Do not commit** unless asked. The user chooses commit names.
+- **Do not touch a live cluster** unless the author says so; when investigating, only read.
+- **The author builds and pushes images.** Do not push to Docker Hub or any remote.
+- **Do not commit** unless asked. The author chooses commit names.
 - **A question is a question.** Answer "why"/"how" without editing files.
 - GPU runs cost money. `make hs-reset-cr`, `hs-rebuild` and `hs-apply-config` start the paid sample CR; use
   `make hs-deploy` or `make hs-build-deploy` to redeploy only the controller.
@@ -396,6 +411,10 @@ tables, figures and listings; acronyms. Appendices: A source-code link to a tagg
 ## 11. Next steps, in order
 
 The live checklist is `docs/NEXT_STEPS.md`; this section is the summary.
+
+**2026-12-26:** the next cluster work is campaign 2 (`docs/NEXT_STEPS.md`, `EXPERIMENTS.md` §1d). `docs/NEXT_STEPS.md`
+now holds only those runs; its earlier analysis and writing checklists are in git history. Items 2 to 4 below
+describe the plan before that change.
 
 1. Central claim: settled as in section 2 (2026-12-08); decide the open points there.
 2. Choose the objective runs' model. Recommendation: `scalingModel: auto` (the live test of 6.2), with Amdahl

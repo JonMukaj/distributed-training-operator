@@ -1,7 +1,9 @@
 alpha,scope,points,Pearson r,Spearman rho
-alpha wall,all series,10,-0.870,-0.879
+alpha wall,all series,21,-0.675,-0.768
 alpha wall,series e1,5,-0.951,-1.000
 alpha wall,series e2,5,-0.931,-1.000
-alpha inner,all series,10,-0.971,-0.806
+alpha wall,series e5,10,-0.732,-0.818
+alpha inner,all series,21,-0.802,-0.783
 alpha inner,series e1,5,-0.954,-1.000
 alpha inner,series e2,5,-0.999,-0.600
+alpha inner,series e5,10,-0.780,-0.818

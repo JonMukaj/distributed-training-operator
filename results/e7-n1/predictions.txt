@@ -1,0 +1,14 @@
+Pythia-1B inner-loop predictions, written 2026-12-30 after e7-n1 and before obj-e7-cold (EXPERIMENTS.md §1d).
+Frozen exchange per step from the 2026-12-26 table; inner loop = 71680/(256 n) x (C + 0.054 + exchange), C = 5.4407 s (e7-n1, measured).
+e7-n1 measured: inner loop 1537.5 s (25m37s), training 1642 s (27m22s), 280 steps.
+
+n | steps | bytes | ring | bandwidth only
+2 | 140.0 | 32m10s (1930 s) | 30m47s (1847 s) | 35m17s (2117 s)
+3 | 93.3 | 24m14s (1454 s) | 24m49s (1489 s) | 28m31s (1711 s)
+4 | 70.0 | 20m16s (1216 s) | 20m23s (1223 s) | 23m16s (1396 s)
+5 | 56.0 | 17m53s (1073 s) | 17m16s (1036 s) | 19m31s (1171 s)
+6 | 46.7 | 16m18s (978 s) | 14m59s (899 s) | 16m45s (1005 s)
+7 | 40.0 | 15m10s (910 s) | 13m17s (797 s) | 14m40s (880 s)
+4, bf16 | 70.0 | 13m20s (800 s) | 13m53s (833 s) | 14m50s (890 s)
+
+obj-e7-cold target by the §1d rule, live history of 30 entries + e7-n1: solver estimate 22m57s at 4 nodes (+75 s = 24m12s expected), 27m03s at 3; midpoint 25m37s -> 25m30s. Offline pick: bytes n=4, 22m57s; one-run Amdahl n=2, 13m41s (solver's own estimate for 2 nodes: 35m17s).

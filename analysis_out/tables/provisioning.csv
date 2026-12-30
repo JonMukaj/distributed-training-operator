@@ -1,7 +1,9 @@
 group,runs,median,min,max
-all runs,18,7m24s,5m23s,10m05s
-n=1,4,6m44s,5m23s,7m24s
-n=2,7,7m05s,6m04s,8m25s
-n=5,3,8m05s,8m04s,8m45s
-n=7,3,8m45s,8m25s,9m06s
+all runs,34,8m04s,5m03s,12m46s
+n=1,6,6m14s,5m03s,7m24s
+n=2,10,7m04s,6m03s,10m45s
+n=3,2,7m44s,7m24s,8m05s
+n=4,5,8m44s,7m44s,12m46s
+n=5,5,8m45s,8m04s,12m26s
+n=7,5,8m45s,8m25s,9m26s
 n=10,1,10m05s,10m05s,10m05s

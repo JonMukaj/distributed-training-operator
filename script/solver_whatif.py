@@ -211,7 +211,15 @@ def is_warmup(run):
 def is_cold(run):
     """Runs archived as <name>-cold built the dataset cache inside their own training window: the inner loop and
     the transfer profile are valid, the wall clock is inflated. They stay in the run tables but feed no model."""
-    return re.search(r"-cold\d*$", run) is not None
+    # obj-*-cold (campaign 2) are objective runs with one run in history, not cold-cache runs: they are valid.
+    return re.search(r"-cold\d*$", run) is not None and not run.startswith("obj-")
+
+
+def is_degraded(run_dir):
+    """Runs whose notes.txt starts with "Degraded allocation" ran on a node pool that was slow before training began
+    (pre-training probe, data loading), and were repeated. They stay in the run tables but feed no baseline or model."""
+    notes = Path(run_dir) / "notes.txt"
+    return notes.exists() and notes.read_text().lstrip().lower().startswith("degraded allocation")
 
 
 def _json(path):
@@ -224,6 +232,8 @@ def load(results, only, include_cold=False):
     for hf in sorted(Path(results).glob("*/history.yaml")):
         run = hf.parent.name
         if is_warmup(run) or (is_cold(run) and not include_cold) or (only and run not in only):
+            continue
+        if is_degraded(hf.parent) and not include_cold and run not in (only or []):
             continue
         s = history_spec(hf)
         cr_path = hf.parent / "cr.yaml"

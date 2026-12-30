@@ -1,0 +1,35 @@
+apiVersion: training.distributedtraining.io/v1
+kind: DistributedTrainingHistory
+metadata:
+  creationTimestamp: "2026-12-30T04:29:29Z"
+  generateName: djh-obj-e7-cold-
+  generation: 1
+  labels:
+    config-hash: 8d4069ee37ddc4ae9090117872e529c8252df88fbc5e3b67796b0a365baf504
+  name: djh-obj-e7-cold-pqcsr
+  namespace: default
+  resourceVersion: "35530"
+  uid: a0cd863f-3e1d-4c09-b99f-833d97ce07c0
+spec:
+  actualCostUSD: "2.6772"
+  allReduceBandwidthMBs: "427.7658"
+  allReduceFraction: "0.730094"
+  backend: pytorch
+  computeFraction: "0.266901"
+  configHash: 8d4069ee37ddc4ae9090117872e529c8252df88fbc5e3b67796b0a365baf504
+  dataloadFraction: "0.002962"
+  gradCommDtype: fp32
+  gradSizeBytes: 4047126528
+  innerSeconds: "1367.100"
+  machineType: n3-A100x1-spot
+  nfsReadBandwidthMBs: "13.6830"
+  nodes: 4
+  provisioningSeconds: "766"
+  samplesPerNodeStep: 256
+  stepAllReduceSeconds: "14.191620"
+  stepComputeSeconds: "5.188051"
+  stepDataloadSeconds: "0.057573"
+  throughput: 48928327646n
+  totalAllReduceBytes: 406736216064
+  totalWork: "71680"
+  trainingSeconds: "1465"

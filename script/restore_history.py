@@ -102,6 +102,9 @@ def main():
         if sw.is_cold(run) and run not in (a.only or []):
             print(f"[skip] {run}: cold-cache run (inflated wall clock); name it in --only to restore it anyway")
             continue
+        if sw.is_degraded(hf.parent) and run not in (a.only or []):
+            print(f"[skip] {run}: degraded allocation (see its notes.txt); name it in --only to restore it anyway")
+            continue
         if (a.only and run not in a.only) or run in a.exclude:
             continue
         got = newest_item(hf)

@@ -1,2 +1,5 @@
 objective run,n,cost $,naive run,naive n,naive cost $,saving $,saving %,training,naive training
 obj-e1-smoke,2,0.56,e1-n10-b16,10,2.65,2.09,79%,8m55s,4m39s
+obj-e5-cold,3,1.63,e5-n7,7,2.83,1.20,42%,22m03s,13m01s
+obj-e5-warm,4,1.80,e5-n7,7,2.83,1.03,36%,16m18s,13m01s
+obj-e7-cold,4,2.68,"e7-n1 (largest measured, not maxNodes); same n, no saving possible",1,0.60,-,-,24m25s,27m22s

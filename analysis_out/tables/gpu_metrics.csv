@@ -67,7 +67,87 @@ e4-n2,GPU busy time,2,71.7,100.0
 e4-n2,Tensor core activity,2,14.2,21.8
 e4-n2,Power,2,208.4,334.5
 e4-n2,Framebuffer used,2,16.4,22.5
+e5-n1,GPU busy time,1,89.6,99.0
+e5-n1,Tensor core activity,1,30.6,34.1
+e5-n1,Power,1,276.9,326.2
+e5-n1,Framebuffer used,1,19.6,21.1
+e5-n1-warmup,GPU busy time,1,39.3,99.0
+e5-n1-warmup,Tensor core activity,1,13.1,34.0
+e5-n1-warmup,Power,1,169.2,327.3
+e5-n1-warmup,Framebuffer used,1,8.5,21.1
+e5-n1-warmup2,GPU busy time,1,49.0,98.0
+e5-n1-warmup2,Tensor core activity,1,9.1,34.0
+e5-n1-warmup2,Power,1,181.8,295.6
+e5-n1-warmup2,Framebuffer used,1,10.2,21.1
+e5-n2,GPU busy time,2,90.5,100.0
+e5-n2,Tensor core activity,2,16.0,19.1
+e5-n2,Power,2,205.4,321.1
+e5-n2,Framebuffer used,2,20.8,22.5
+e5-n2-rep,GPU busy time,2,91.0,100.0
+e5-n2-rep,Tensor core activity,2,14.3,16.9
+e5-n2-rep,Power,2,204.3,365.0
+e5-n2-rep,Framebuffer used,2,21.0,22.5
+e5-n2-rep2,GPU busy time,2,91.9,100.0
+e5-n2-rep2,Tensor core activity,2,14.0,16.9
+e5-n2-rep2,Power,2,203.0,350.4
+e5-n2-rep2,Framebuffer used,2,21.0,22.5
+e5-n3,GPU busy time,3,89.9,100.0
+e5-n3,Tensor core activity,3,11.4,14.3
+e5-n3,Power,3,186.5,328.9
+e5-n3,Framebuffer used,3,20.5,22.5
+e5-n4,GPU busy time,4,87.5,100.0
+e5-n4,Tensor core activity,4,9.9,13.4
+e5-n4,Power,4,182.2,353.8
+e5-n4,Framebuffer used,4,19.8,22.5
+e5-n5,GPU busy time,5,87.0,100.0
+e5-n5,Tensor core activity,5,7.3,13.3
+e5-n5,Power,5,154.9,329.9
+e5-n5,Framebuffer used,5,19.8,22.5
+e5-n5-rep,GPU busy time,5,85.7,100.0
+e5-n5-rep,Tensor core activity,5,8.7,13.3
+e5-n5-rep,Power,5,162.5,321.8
+e5-n5-rep,Framebuffer used,5,19.6,22.5
+e5-n7,GPU busy time,7,82.6,100.0
+e5-n7,Tensor core activity,7,6.9,12.9
+e5-n7,Power,7,146.5,344.4
+e5-n7,Framebuffer used,7,18.6,22.5
+e6-n4,GPU busy time,4,83.1,100.0
+e6-n4,Tensor core activity,4,13.8,19.5
+e6-n4,Power,4,193.2,353.8
+e6-n4,Framebuffer used,4,18.6,22.5
+e6-n7,GPU busy time,7,72.1,100.0
+e6-n7,Tensor core activity,7,10.1,17.3
+e6-n7,Power,7,151.0,321.1
+e6-n7,Framebuffer used,7,16.8,22.5
+e7-n1,GPU busy time,1,91.5,100.0
+e7-n1,Tensor core activity,1,45.9,50.6
+e7-n1,Power,1,279.5,342.7
+e7-n1,Framebuffer used,1,30.8,33.2
+e7-n1-warmup,GPU busy time,1,56.7,100.0
+e7-n1-warmup,Tensor core activity,1,22.6,50.4
+e7-n1-warmup,Power,1,187.9,308.7
+e7-n1-warmup,Framebuffer used,1,19.0,33.2
+e7-n1-warmup2,GPU busy time,1,56.9,100.0
+e7-n1-warmup2,Tensor core activity,1,20.8,50.8
+e7-n1-warmup2,Power,1,187.3,307.9
+e7-n1-warmup2,Framebuffer used,1,18.2,33.2
+e8-n4,GPU busy time,4,86.3,100.0
+e8-n4,Tensor core activity,4,17.2,26.2
+e8-n4,Power,4,187.0,333.3
+e8-n4,Framebuffer used,4,33.1,37.8
 obj-e1-smoke,GPU busy time,2,73.1,100.0
 obj-e1-smoke,Tensor core activity,2,11.9,16.7
 obj-e1-smoke,Power,2,175.2,338.9
 obj-e1-smoke,Framebuffer used,2,17.7,22.5
+obj-e5-cold,GPU busy time,3,86.1,100.0
+obj-e5-cold,Tensor core activity,3,10.1,15.0
+obj-e5-cold,Power,3,175.9,359.3
+obj-e5-cold,Framebuffer used,3,19.5,22.5
+obj-e5-warm,GPU busy time,4,88.1,100.0
+obj-e5-warm,Tensor core activity,4,10.0,13.4
+obj-e5-warm,Power,4,175.4,336.8
+obj-e5-warm,Framebuffer used,4,19.6,22.5
+obj-e7-cold,GPU busy time,4,90.4,100.0
+obj-e7-cold,Tensor core activity,4,11.4,16.9
+obj-e7-cold,Power,4,159.5,366.0
+obj-e7-cold,Framebuffer used,4,34.9,38.3

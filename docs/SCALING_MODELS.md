@@ -1,7 +1,12 @@
 # The solver's scaling models
 
+> **Status 2026-12-30.** The ten-node runs named below as the test of the `bytes` model could not be made. The
+> test was campaign 2 instead (`EXPERIMENTS.md` §1d, "Outcome"): with parameters frozen on campaign 1, `bytes`
+> was not confirmed (inner loop 7.5 % mean error against a 6 % limit, too short from three nodes on) and no form
+> of the exchange term was preferred. Sections 4 to 6 below still describe the state of 2026-12-08.
+
 Rewritten 2026-12-08. For anyone who needs to understand how the solver predicts training time: readers of
-thesis sections 3.5 and 6.6, examiners, and future sessions. It explains the three models the operator
+thesis sections 3.5 and 6.6, examiners, and later work on the project. It explains the three models the operator
 implements, what the measurements say about each, and how to answer the objections they attract. All numbers
 are from the archived runs as of 2026-12-08 (`analysis_out/tables.md`); the ten-node runs that test the newest
 model are still pending, and section 6 says what they will decide.

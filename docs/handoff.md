@@ -18,8 +18,8 @@ Help the user with the literature review for Chapter 2 of the thesis.
   - Label every inference of your own as such ("my analysis", "my reading").
   - Quote the paper when possible, with section and page.
 - **Ask the user before each reading task.** One paper per confirmation.
-- **Sources:** the Consensus MCP isn't available. Use open-access full text, fetched with curl and converted with
-  `pdftotext`. Put PDFs and text in the session scratchpad, which doesn't survive a session; re-download as needed.
+- **Sources:** use open-access full text, fetched with curl and converted with
+  `pdftotext`. Put PDFs and text in a temporary folder; re-download as needed.
 - **Report format** (keep it consistent with reports 01-12):
   - Source (citation, which version was read, caveats)
   - Main points (as stated)
@@ -32,8 +32,7 @@ Help the user with the literature review for Chapter 2 of the thesis.
   - add a "Full read done" note to that paper's entry in `00_relevance_triage.md`;
   - reply briefly to the user (changes only);
   - ask before the next paper.
-- **Global CLAUDE.md rules:** explicit `model` on Agent calls, no commits or staging without permission, short
-  status replies.
+- No commits or staging without permission; short status replies.
 
 ## Context decisions (from the user)
 
